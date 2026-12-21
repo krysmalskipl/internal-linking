@@ -10,8 +10,10 @@ Full example: [`examples/report-krysmalski.pl.html`](examples/report-krysmalski.
 
 ## Changelog
 
-### Unreleased
+### 0.7.0 - 2026-12-21
+
 - **OpenRouter Decisions API v1 & multi-provider models:** migrated default endpoint from `/api/alpha/decisions` to `https://openrouter.ai/api/v1/decisions`; added `google/gemini-decision-2` and `typesafe/jev-1.16` support, direct Google AI Studio support (`GEMINI_API_KEY`, `generativelanguage.googleapis.com/v1beta/decisions`), `DECISION_MODEL` / `DECISION_PROVIDER` env vars (legacy `JEV_MODEL` / `JEV_API_URL` still work), thread-local HTTP connection pooling, and graceful refusal handling (`decision_reason = "refused"`, not cached or counted against the 20% failure abort).
+- **Updated label `"Decision cost"`:** renamed `"Jev cost"` to `"Decision cost"` in `pipeline.py`, `report.py`, and the panel (`ui/app.js`), with backwards-compatible fallback for existing `run.json` files that still store `"Jev cost"`.
 - **Updated `--dry-run` cost estimates:** calibrated `cost_per_pair()` from measured Polish SEO token counts (~1,407 input tokens for Gemini Decision 2 → `$0.00014`, ~1,908 for Jev → `$0.00008`).
 - **New config knobs & ranking:** added `value_min`, `orphan_boost`, and `anchor_pick_min` (all `0` by default), plus `jev_value` as a tie-breaker in `select()`; `run.json` records `model`; `report.py` shows the model in the subtitle, maps `refused`, and includes `meaning_score_min` + broken links in `agentMarkdown()`.
 - **Polish NLP & fan-out:** allowed Polish nouns ending in `-ć`/`-ość` (`treść`, `część`, `jakość`, `widoczność`, …) at phrase edges in `passages.edge_word()`, added `Instruct:` query prefix only for Qwen/instruct embedding models, vectorized `fanout.coverage()` matrix multiplication, and reused the prepared `site` dict across `pipeline.py`.
@@ -114,6 +116,8 @@ cp .env.example .env   # put your API keys in .env
 ```
 
 Keys in `.env`: `OPENROUTER_API_KEY` covers embeddings and any decision model routed through OpenRouter's Decisions API v1 (`typesafe/jev-1.13` by default; switch with `DECISION_MODEL=google/gemini-decision-2` or `DECISION_MODEL=typesafe/jev-1.16`). With `TYPESAFE_API_KEY` (from [console.typesafe.ai](https://console.typesafe.ai)), Jev is called on TypeSafe's own API (`jev-1.13.0` by default). With `GEMINI_API_KEY` (from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), Gemini Decision 2 can call Google's direct endpoint (`generativelanguage.googleapis.com/v1beta/decisions`) when `DECISION_MODEL=google/gemini-decision-2` or `DECISION_PROVIDER=google` is set. OpenRouter is still used for embeddings and fan-out sub-queries. Set `DECISION_PROVIDER` (`openrouter` | `google` | `typesafe`) if you want to override auto-detection.
+
+> **Recommended for production audits:** set `DECISION_PROVIDER=openrouter` with `DECISION_MODEL=google/gemini-decision-2`. In a live 947-pair audit on `krysmalski.pl` (2026-12-21), OpenRouter finished in **18 s** (`$0.13`) vs **22 min 33 s** on Google AI Studio's free tier (75× faster, `99.5%` decision agreement at `0.90`, plus exact USD cost reporting). Direct Google AI Studio works well for small `$0` tests.
 
 On Windows (PowerShell):
 
@@ -264,14 +268,16 @@ All three models below were evaluated side-by-side on 2026-12-21 via OpenRouter 
 
 | Model | `score` AUC | `cannib` AUC | Brier ↓ | Default prec / rec | Recommended prec / rec | Track B phrases (`4/4` good) | p50 ms | Avg in tok | Cost / 1k pairs |
 |---|---|---|---|---|---|---|---|---|---|
-| `typesafe/jev-1.13` (default) | `0.942` | `0.753` | `0.1468` | `81.8%` / `43.9%` | — (see `evaluate`) | `19/55` (`1/1` @ `0.93`) | `173.9` | `1,908` | `$0.080` |
+| `typesafe/jev-1.13` (default) | `0.942` | `0.753` | `0.1468` | `81.8%` / `43.9%` | - (see `evaluate`) | `19/55` (`1/1` @ `0.93`) | `173.9` | `1,908` | `$0.080` |
 | `typesafe/jev-1.16` | `0.909` | `0.735` | `0.1361` | `79.0%` / `36.6%` | retune on your labels | `26/55` (`1/2` @ `0.93`) | `185.4` | `1,908` | `$0.040` promo / `$0.080` reg. |
 | `google/gemini-decision-2` | **`0.947`** | **`0.832`** | **`0.1022`** | **`90.9%`** / `24.4%` | **`90.9%` / `48.8%`** (`0.75` / `0.70`) | **`12/55`** (`1/1` @ `0.93`) | `196.2` | **`1,407`** | `$0.141` |
 
 *How to choose:*
 - **`typesafe/jev-1.13`** stays the default for backwards compatibility with existing caches and thresholds.
-- **`google/gemini-decision-2`** is recommended for new runs needing the best ranking (especially cannibalisation detection: `+0.079` AUC) and probability calibration. Because it does not inflate scores into `0.95–0.99`, lower `score_min` to `0.80` (`90.0%` prec / `43.9%` rec) or set `score_min: 0.75, context_min: 0.70` (`90.9%` prec / `48.8%` rec). It uses 26% fewer Polish input tokens, so real cost is only `1.76×` Jev's regular rate (`~$0.032` vs `~$0.018` for 230 pairs).
-- **`typesafe/jev-1.16`** is TypeSafe's LTS release (supported through Dec 2028) with a 50% promo through Dec 31, 2026 (`$0.021/1M` → `$0.042/1M` from Jan 1, 2027), but it scored lower than `1.13` across all five signals on this Polish dataset — recalibrate before switching.
+- **`google/gemini-decision-2`** is recommended for new runs needing the best ranking (especially cannibalisation detection: `+0.079` AUC) and probability calibration. Because it does not inflate scores into `0.95-0.99`, lower `score_min` to `0.80` (`90.0%` prec / `43.9%` rec) or set `score_min: 0.75, context_min: 0.70` (`90.9%` prec / `48.8%` rec). It uses 26% fewer Polish input tokens, so real cost is only `1.76×` Jev's regular rate (`~$0.032` vs `~$0.018` for 230 pairs).
+- **`typesafe/jev-1.16`** is TypeSafe's LTS release (supported through Dec 2028) with a 50% promo through Dec 31, 2026 (`$0.021/1M` → `$0.042/1M` from Jan 1, 2027), but it scored lower than `1.13` across all five signals on this Polish dataset - recalibrate before switching.
+
+**Live run on the full `krysmalski.pl` blog (2026-12-21, 109 pages, 947 pairs, OpenRouter `workers=12`, 0 errors / 0 refusals):** `google/gemini-decision-2` finished in `18.0 s` (`$0.131`, avg `1,379` input / `0` output tokens, `p50 202.7 ms`), `typesafe/jev-1.13` in `16.3 s` (`$0.074`, avg `1,859` input / `157` output tokens), and `typesafe/jev-1.16` in `16.9 s` (`$0.037` Dec promo). Comparing OpenRouter vs direct Google AI Studio free tier on the exact same 947 pairs: `18.0 s` vs `1,352 s` (**75× faster**), Pearson `r = 0.984`, median `|Δ| = 0.005`, and **`99.5%`** decision agreement at the default `0.90` threshold (`942/947`).
 
 Reproduce offline for `$0` using the cached responses in `tests/benchmark/krysmalski.pl/compare/`:
 
@@ -279,7 +285,7 @@ Reproduce offline for `$0` using the cached responses in `tests/benchmark/krysma
 PYTHONPATH=src python tests/compare_models.py tests/benchmark/krysmalski.pl --offline
 ```
 
-Full Polish write-up with calibration buckets, concrete examples, caveats, and ready configs: [docs/model-comparison.md](docs/model-comparison.md).
+Full Polish write-ups with calibration buckets, real-life examples, caveats, and ready configs: [docs/model-comparison.md](docs/model-comparison.md) and the live blog post [Gemini Decision 2 vs Jev 1.13 i 1.16 w linkowaniu wewnętrznym](https://krysmalski.pl/blog/gemini-decision-2-vs-jev-linkowanie-wewnetrzne).
 
 ## Thresholds and quality checks (optional)
 

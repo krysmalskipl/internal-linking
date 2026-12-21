@@ -1,3 +1,3 @@
-"""Internal link suggestions for any website, judged by the Jev model via OpenRouter, with an embeddings-based link graph."""
+"""Internal link suggestions for any website, judged by typed-decision models (Gemini Decision 2, Jev) via OpenRouter, Google AI Studio or TypeSafe, with an embeddings-based link graph."""
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"

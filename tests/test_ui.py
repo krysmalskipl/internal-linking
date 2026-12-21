@@ -29,7 +29,7 @@ def ui(tmp_path, monkeypatch):
     d = tmp_path / "data" / "example.pl"
     d.mkdir(parents=True)
     (d / "run.json").write_text(json.dumps({"run_at": "2026-10-11T09:12+02:00", "links": 3, "pages": 5,
-                                            "stats": {"Jev cost": "$0.004"}}), encoding="utf-8")
+                                            "stats": {"Decision cost": "$0.004"}}), encoding="utf-8")
     (d / "report.html").write_text("<html>report</html>", encoding="utf-8")
     write_csv(d / "verify.csv", [{"status": "ok", "source_url": "https://example.pl/a/", "anchor": "x", "target_url": "https://example.pl/b/",
                                   "checked": "2026-10-11T10:00", "where": "live"},
@@ -87,7 +87,7 @@ def test_page_carries_the_token_and_foreign_hosts_and_missing_tokens_are_refused
 def test_projects_list_runs_and_verification(ui):
     status, projects = ui.request("GET", "/api/projects")
     p = projects[0]
-    assert status == 200 and p["domain"] == "example.pl" and p["links"] == 3 and p["stats"]["Jev cost"] == "$0.004"
+    assert status == 200 and p["domain"] == "example.pl" and p["links"] == 3 and p["stats"]["Decision cost"] == "$0.004"
     assert p["verified"]["ok"] == 1 and p["verified"]["total"] == 2
     assert {"report.html", "run.json"} <= {f["name"] for f in p["files"]}
 

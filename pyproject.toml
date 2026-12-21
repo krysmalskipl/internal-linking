@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "internal-linking"
-version = "0.6.1"
-description = "Internal link suggestions for any website, judged by the Jev model via OpenRouter, with an embeddings-based link graph"
+version = "0.7.0"
+description = "Internal link suggestions for any website, judged by typed-decision models (Gemini Decision 2, Jev) via OpenRouter, Google AI Studio or TypeSafe, with an embeddings-based link graph"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -452,7 +452,7 @@ def process(domain: str, args, cfg: dict) -> dict:
         summary = keyword_summary(resolved, rows, pages)
         write_csv(ddir / "keywords_summary.csv", summary, list(summary[0].keys()) if summary else ["keyword"])
     pages_with = len({r["source_url"] for r in accepted})
-    stats = {"Jev cost": jev_cost(cost)}
+    stats = {"Decision cost": jev_cost(cost)}
     if vectors:
         stats["Embeddings cost"] = f"${emb_cost:.3f}"
     if by_meaning:

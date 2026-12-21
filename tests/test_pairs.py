@@ -82,7 +82,8 @@ def test_cache_key_keeps_jev_1_13_answers_and_separates_other_versions():
 def test_jev_version_is_named_the_same_on_both_providers(monkeypatch, tmp_path):
     from internal_linking.jev import client
     monkeypatch.chdir(tmp_path)
-    for name in ("TYPESAFE_API_KEY", "TYPESAFE_MODEL", "JEV_MODEL"):
+    for name in ("TYPESAFE_API_KEY", "TYPESAFE_MODEL", "JEV_MODEL",
+                 "DECISION_PROVIDER", "DECISION_MODEL", "GEMINI_API_KEY", "GEMINI_MODEL"):
         monkeypatch.delenv(name, raising=False)
     assert client.jev_version() == "jev-1.13"  # typesafe/jev-1.13 on OpenRouter
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts")

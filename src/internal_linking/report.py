@@ -453,7 +453,7 @@ $("sub").textContent = D.domain + " · " + (D.run_at ? "run " + timeOf(D.run_at)
   (D.run_at && timeOf(D.run_at) !== timeOf(D.built_at) ? " · report rebuilt " + timeOf(D.built_at) : "") +
   " · " + rows.length + " suggestions judged" +
   (D.model ? " · model " + D.model : "") +
-  (D.stats["Jev cost"] ? " · cost " + D.stats["Jev cost"] : "") +
+  ((D.stats["Decision cost"] || D.stats["Jev cost"]) ? " · cost " + (D.stats["Decision cost"] || D.stats["Jev cost"]) : "") +
   (D.embeddings ? " · embeddings: " + D.embeddings + (D.stats["Embeddings cost"] ? " (" + D.stats["Embeddings cost"] + ")" : "") : "");
 if (!rows.some(r => r.si != null)) $("f-sim-wrap").hidden = true;
 if (!(D.graph && D.graph.nodes.length)) { $("tab-graph").hidden = true; if (S.view === "graph") S.view = "out"; }

@@ -100,7 +100,7 @@ function overview(el, p) {
   el.innerHTML = `<div class="stats">
       <div class="stat"><b>${p.links ?? "–"}</b><span>links to insert</span></div>
       <div class="stat"><b>${p.pages ?? "–"}</b><span>pages crawled</span></div>
-      <div class="stat"><b>${esc(s["Jev cost"] || "–")}</b><span>Jev cost</span></div>
+      <div class="stat"><b>${esc(s["Decision cost"] || s["Jev cost"] || "–")}</b><span>Decision cost</span></div>
       <div class="stat"><b>${esc(s["Embeddings cost"] || "–")}</b><span>embeddings cost</span></div>
       ${p.broken ? `<div class="stat"><b>${p.broken}</b><span>broken links to repair (report, links-for-agent.md)</span></div>` : ""}
       ${s["Fan-out cost"] ? `<div class="stat"><b>${esc(s["Fan-out cost"])}</b><span>fan-out cost</span></div>` : ""}
