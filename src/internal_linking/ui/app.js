@@ -227,7 +227,7 @@ function quality(el) {
   el.innerHTML = `<div class="card"><h2>Measure the quality on your site</h2>
     <p class="muted small">Draw a sample of suggestions, label them Yes / No (about 15 minutes for 50), then measure each signal and tune the thresholds.</p>
     <h3 class="step">1. Draw a sample</h3>
-    <div class="grid">${field("sample", "n", "Sample size", "pairs to label (default 50)", 'type="number" min="10" max="500" placeholder="50"')}
+    <div class="grid">${field("sample", "n", "Sample size", "pairs to label (default 40)", 'type="number" min="10" max="500" placeholder="40"')}
       ${pick("sample", "anchor_type", "Match type", "e.g. only fan-out pairs, to measure them before they join the default thresholds",
         [["exact", "exact"], ["partial", "partial"], ["fanout", "fan-out"], ["semantic", "semantic"]], "all types")}</div>
     <div class="row"><button class="btn primary" data-start="sample">Draw a sample</button></div>
@@ -370,25 +370,37 @@ function renderJob() {
 }
 
 // ---- settings ---------------------------------------------------------------------------------
-const CONFIG = [["score_min", "Overall score ≥", "Jev's probability that the link is good"],
+const CONFIG = [["score_min", "Overall score ≥", "Decision model's probability that the link is good"],
   ["fanout_answer_min", "Fan-out: a passage answers ≥", "how close a paragraph must be to a sub-query to count as its answer"],
   ["fanout_merge_min", "Fan-out: merge queries ≥", "a generated sub-query this close to a Search Console query is merged into it"],
   ["semantic_min", "Semantic phrases ≥", "how close a paragraph must be to a page's name to propose a link"],
   ["meaning_score_min", "Overall score for fan-out / semantic ≥", "a stricter bar for links found by meaning, until your labels show they need none"],
+  ["anchor_pick_min", "Anchor pick probability ≥", "0 = off; minimum probability of the phrase picked for fan-out / semantic"],
   ["context_min", "Context ≥", "the passage is about the target's topic"], ["anchor_min", "Anchor quality ≥", "the phrase is natural link text"],
+  ["value_min", "Link value ≥", "0 = off; minimum usefulness score (0-1)"],
   ["cannibalisation_max", "Cannibalisation <", "reject when the phrase is the source page's own topic"],
   ["similarity_min", "Page similarity ≥", "0 = off; set it after `evaluate` shows it helps"],
+  ["orphan_boost", "Orphan score boost", "0 = off; gentle tie-breaker for pages with 0 (full) or 1-2 (half) links in"],
   ["max_links_per_page", "New links per page", ""],
   ["max_links_per_target", "New links to one page", "the best ones win when many pages name the same page · 0 = no limit"],
   ["min_words", "Minimum words on a source page", ""],
   ["template_share", "Template phrase share", "a phrase on more than this share of pages is a template"]];
+const MODEL_HELP = {
+  DECISION_MODEL: ["e.g. typesafe/jev-1.13, typesafe/jev-1.16, google/gemini-decision-2", "empty: default (typesafe/jev-1.13)"],
+  DECISION_PROVIDER: ["openrouter, typesafe, or google", "empty: auto-detected from saved keys and model name"],
+  EMBEDDING_MODEL: ["e.g. qwen/qwen3-embedding-8b", "empty: default (qwen/qwen3-embedding-8b)"],
+  FANOUT_MODEL: ["e.g. deepseek/deepseek-v4-pro", "empty: default (deepseek/deepseek-v4-pro)"],
+};
 async function renderSettings(el) {
   if (!settings) {
     el.innerHTML = '<p class="empty">Loading…</p>';
     try { settings = await api("GET", "/api/settings"); } catch (e) { toast(e.message, true); return; }
   }
-  const s = settings, keyHelp = { OPENROUTER_API_KEY: "embeddings, and Jev when there is no TypeSafe key - openrouter.ai/settings/keys",
-    TYPESAFE_API_KEY: "optional: Jev on TypeSafe's own API - console.typesafe.ai; empty = Jev through OpenRouter" };
+  const s = settings, keyHelp = {
+    OPENROUTER_API_KEY: "embeddings, fan-out sub-queries, and decisions routed via OpenRouter - openrouter.ai/settings/keys",
+    TYPESAFE_API_KEY: "optional: Jev on TypeSafe's own API - console.typesafe.ai; empty = use OpenRouter or Google",
+    GEMINI_API_KEY: "optional: Gemini Decision 2 directly on Google AI Studio (free tier available) - aistudio.google.com/apikey",
+  };
   el.innerHTML = `<div class="head"><div><h1>Settings</h1><p class="muted small">internal-linking ${esc(s.version)}</p></div></div>
     <div class="card"><h2>API keys</h2><p class="muted small">Saved to <code>${esc(s.env_path)}</code>. The page never shows a saved key - only its last characters.</p>
     ${Object.entries(s.keys).map(([k, v]) => `<div class="keyrow"><div><b class="mono">${esc(k)}</b><div class="muted small">${esc(keyHelp[k] || "")}</div></div>
@@ -397,6 +409,14 @@ async function renderSettings(el) {
         <input type="password" data-key="${esc(k)}" placeholder="${v.set ? "paste a new key to replace it" : "paste the key"}" autocomplete="off" style="margin-top:6px"></div>
       <div>${v.set && v.from !== "shell" ? `<button class="btn danger" data-clear-key="${esc(k)}">Remove</button>` : ""}</div></div>`).join("")}
     <div class="row"><button class="btn primary" id="save-keys">Save keys</button></div></div>
+    <div class="card"><h2>Models</h2><p class="muted small">Saved to <code>${esc(s.env_path)}</code>. Changing the decision model uses a separate answer cache and may need re-tuned thresholds.</p>
+    <div class="grid">${Object.entries(s.models || {}).map(([k, v]) => {
+      const [ph, help] = MODEL_HELP[k] || ["", ""];
+      return `<div class="field"><label for="mdl-${esc(k)}" class="mono">${esc(k)}</label>
+        <input id="mdl-${esc(k)}" data-model="${esc(k)}" type="text" placeholder="${esc(ph)}" value="${esc(v.value)}" ${v.from === "shell" ? "disabled" : ""}>
+        <small>${esc(help)}${v.from === "shell" ? " · set in shell" : ""}</small></div>`;
+    }).join("")}</div>
+    <div class="row"><button class="btn primary" id="save-models">Save models</button></div></div>
     <div class="card"><h2>Thresholds</h2><p class="muted small">Saved to <code>${esc(s.config_path)}</code> (only what differs from the defaults).
       <code>evaluate --write-config</code> sets them from your labels.</p>
     <div class="grid">${CONFIG.map(([k, label, help]) => `<div class="field"><label for="cfg-${k}">${label}</label>
@@ -444,6 +464,12 @@ document.addEventListener("click", e => {
     const keys = {};
     document.querySelectorAll("[data-key]").forEach(i => { if (i.value.trim()) keys[i.dataset.key] = i.value.trim(); });
     if (Object.keys(keys).length) saveSettings({ keys }); else toast("Paste a key first", true);
+    return;
+  }
+  if (t.id === "save-models") {
+    const models = {};
+    document.querySelectorAll("[data-model]").forEach(i => { if (!i.disabled) models[i.dataset.model] = i.value.trim(); });
+    saveSettings({ models });
     return;
   }
   if (t.dataset.clearKey) { saveSettings({ keys: { [t.dataset.clearKey]: "" } }); return; }

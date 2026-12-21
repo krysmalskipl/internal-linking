@@ -185,3 +185,21 @@ def test_a_command_that_fails_shows_as_failed_with_its_message(ui):
     state, lines = wait(ui, job["id"])
     assert state["status"] == "failed" and state["code"] == 1
     assert any("run `internal-linking run --domain nowa-domena.pl` first" in line for line in lines)
+
+
+def test_gemini_key_and_model_settings_are_saved_and_validated(ui, monkeypatch):
+    for k in server.MODELS:
+        monkeypatch.delenv(k, raising=False)
+    status, s = ui.request("POST", "/api/settings", {
+        "keys": {"GEMINI_API_KEY": "AIza-test-9999"},
+        "models": {"DECISION_MODEL": "google/gemini-decision-2", "DECISION_PROVIDER": "openrouter"},
+    })
+    assert status == 200
+    assert s["keys"]["GEMINI_API_KEY"] == {"set": True, "hint": "…9999", "from": ".env"}
+    assert "AIza-test" not in json.dumps(s)
+    assert s["models"]["DECISION_MODEL"] == {"value": "google/gemini-decision-2", "from": ".env"}
+    assert s["models"]["DECISION_PROVIDER"] == {"value": "openrouter", "from": ".env"}
+    assert ui.request("POST", "/api/settings", {"models": {"DECISION_PROVIDER": "bogus"}})[0] == 400
+    assert ui.request("POST", "/api/settings", {"models": {"DECISION_MODEL": "bad model"}})[0] == 400
+    assert ui.request("POST", "/api/settings", {"config": {"orphan_boost": "0.02", "value_min": "0.5"}})[0] == 200
+

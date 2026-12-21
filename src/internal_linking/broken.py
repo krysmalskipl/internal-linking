@@ -48,16 +48,30 @@ def unknown_links(pages: list[dict]) -> list[dict]:
 
 def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
     """Address → {status, final}: from the cache when checked within a week, else one GET each."""
+    from .crawl import META_CHARSET
+
     cache = {}
     for r in read_jsonl(ddir / CACHE):
         cache[r["url"]] = r
     fresh = datetime.now().astimezone() - MAX_AGE
-    todo = sorted(u for u in urls if u not in cache or datetime.fromisoformat(cache[u]["checked"]) < fresh)
+
+    def is_fresh(entry: dict) -> bool:
+        dt = datetime.fromisoformat(entry["checked"])
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=fresh.tzinfo)
+        return dt >= fresh
+
+    todo = sorted(u for u in urls if u not in cache or not is_fresh(cache[u]))
     if todo:
         print(f"checking {len(todo)} links to pages outside the crawl ({len(urls) - len(todo)} checked this week)...")
-    for u in todo:
+    for n, u in enumerate(todo, 1):
         try:
             r = session.get(f"https://{u}", timeout=20, allow_redirects=True)
+            headers = getattr(r, "headers", None) or {}
+            content = getattr(r, "content", None)
+            if "charset" not in headers.get("content-type", "").lower() and isinstance(content, bytes):
+                m = META_CHARSET.search(content[:4096])
+                r.encoding = m.group(1).decode() if m else "utf-8"
             soft = r.status_code == 200 and bool(NOT_FOUND.search(r.text[:20000]))
             row = {"url": u, "status": "soft 404" if soft else r.status_code, "final": norm_url(r.url), "checked": now()}
         except requests.RequestException as e:
@@ -65,7 +79,8 @@ def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
             continue
         append_jsonl(ddir / CACHE, row)
         cache[u] = row
-        time.sleep(delay)
+        if n < len(todo):
+            time.sleep(delay)
     return {u: cache[u] for u in urls if u in cache}
 
 

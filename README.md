@@ -1,6 +1,6 @@
 # internal-linking
 
-Internal link suggestions for any website, in one command. The tool finds phrases that **already exist** in your content (exact or partial match of another page's name) and asks [Jev](https://openrouter.ai/typesafe/jev-1.13) - a typed-decision model by TypeSafe, called on TypeSafe's own API or through OpenRouter - to judge every page → phrase → target pair. Every page is also turned into an embedding (Qwen3 Embedding 8B, 768 dimensions, also through OpenRouter), so each link gets a similarity score and the report can draw the whole site as an interactive graph. The output is a CMS-agnostic HTML report and CSV with links ready to insert.
+Internal link suggestions for any website, in one command. The tool finds phrases that **already exist** in your content (exact or partial match of another page's name) and asks a typed-decision model - TypeSafe's [Jev](https://openrouter.ai/typesafe/jev-1.13) (`jev-1.13`, `jev-1.16`) or Google's [Gemini Decision 2](https://openrouter.ai/google/gemini-decision-2), called via OpenRouter's Decisions API v1 (`/api/v1/decisions`), TypeSafe's own API, or Google AI Studio - to judge every page → phrase → target pair. Every page is also turned into an embedding (Qwen3 Embedding 8B, 768 dimensions, also through OpenRouter), so each link gets a similarity score and the report can draw the whole site as an interactive graph. The output is a CMS-agnostic HTML report and CSV with links ready to insert.
 
 > Works with Polish and English pages. The language is detected per page (`<html lang>`, or the text when the attribute is missing), so bilingual sites get links within each language version. Other languages are skipped.
 
@@ -9,6 +9,15 @@ Internal link suggestions for any website, in one command. The tool finds phrase
 Full example: [`examples/report-krysmalski.pl.html`](examples/report-krysmalski.pl.html) - a real run on a 43-page SEO blog: 28 links on 20 pages, 140 suggestions judged, $0.01. Download it and open it in a browser. (Made with 0.1.0 - no Graph view yet.)
 
 ## Changelog
+
+### Unreleased
+- **OpenRouter Decisions API v1 & multi-provider models:** migrated default endpoint from `/api/alpha/decisions` to `https://openrouter.ai/api/v1/decisions`; added `google/gemini-decision-2` and `typesafe/jev-1.16` support, direct Google AI Studio support (`GEMINI_API_KEY`, `generativelanguage.googleapis.com/v1beta/decisions`), `DECISION_MODEL` / `DECISION_PROVIDER` env vars (legacy `JEV_MODEL` / `JEV_API_URL` still work), thread-local HTTP connection pooling, and graceful refusal handling (`decision_reason = "refused"`, not cached or counted against the 20% failure abort).
+- **Updated `--dry-run` cost estimates:** calibrated `cost_per_pair()` from measured Polish SEO token counts (~1,407 input tokens for Gemini Decision 2 → `$0.00014`, ~1,908 for Jev → `$0.00008`).
+- **New config knobs & ranking:** added `value_min`, `orphan_boost`, and `anchor_pick_min` (all `0` by default), plus `jev_value` as a tie-breaker in `select()`; `run.json` records `model`; `report.py` shows the model in the subtitle, maps `refused`, and includes `meaning_score_min` + broken links in `agentMarkdown()`.
+- **Polish NLP & fan-out:** allowed Polish nouns ending in `-ć`/`-ość` (`treść`, `część`, `jakość`, `widoczność`, …) at phrase edges in `passages.edge_word()`, added `Instruct:` query prefix only for Qwen/instruct embedding models, vectorized `fanout.coverage()` matrix multiplication, and reused the prepared `site` dict across `pipeline.py`.
+- **Crawler & broken links:** added gzip decompression and namespace-agnostic XML tag matching for sitemaps, retries on `429`/`5xx`/network errors in `fetch()`, `<meta charset>` decoding for soft-404 checks, and naive ISO timestamp handling in `broken.py`.
+- **Panel & `label` security:** added `GEMINI_API_KEY` and model configuration (`DECISION_MODEL`, `DECISION_PROVIDER`, `EMBEDDING_MODEL`, `FANOUT_MODEL`) to Panel *Settings*, plus `Host` validation, `X-Token` CSRF protection, URL escaping, and fan-out/semantic context display in `quality/label.py`.
+- **Model comparison benchmark:** added `tests/compare_models.py` and cached OpenRouter responses under `tests/benchmark/krysmalski.pl/compare/` comparing `typesafe/jev-1.13`, `typesafe/jev-1.16`, and `google/gemini-decision-2` (see [Decision models & benchmark](#decision-models--benchmark) and [docs/model-comparison.md](docs/model-comparison.md)).
 
 ### 0.6.1 - 2026-10-12
 - **Broken internal links:** every `run` checks the links in the content that point to pages of the site outside the crawl - one request each, cached for a week, `--no-link-check` skips it. A 404, a 410 or a "soft 404" (a 200 page titled "not found", as many CMSs serve for a missing post) is listed with the page the link was meant for (by its text and the old address), in `broken_links.csv`, a *Broken links* tab in the report and a *Broken links to repair* section in `links-for-agent.md`. A new link for the same pair is not proposed - the old one is repaired.
@@ -104,7 +113,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 cp .env.example .env   # put your API keys in .env
 ```
 
-Keys in `.env`: `OPENROUTER_API_KEY` covers both Jev and the embeddings. With `TYPESAFE_API_KEY` (from [console.typesafe.ai](https://console.typesafe.ai)) Jev is called on TypeSafe's own API instead - the same version, `jev-1.13.0`, so the thresholds and cached answers still apply - and OpenRouter is used only for the embeddings. Leave `TYPESAFE_API_KEY` empty to call Jev through OpenRouter.
+Keys in `.env`: `OPENROUTER_API_KEY` covers embeddings and any decision model routed through OpenRouter's Decisions API v1 (`typesafe/jev-1.13` by default; switch with `DECISION_MODEL=google/gemini-decision-2` or `DECISION_MODEL=typesafe/jev-1.16`). With `TYPESAFE_API_KEY` (from [console.typesafe.ai](https://console.typesafe.ai)), Jev is called on TypeSafe's own API (`jev-1.13.0` by default). With `GEMINI_API_KEY` (from [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), Gemini Decision 2 can call Google's direct endpoint (`generativelanguage.googleapis.com/v1beta/decisions`) when `DECISION_MODEL=google/gemini-decision-2` or `DECISION_PROVIDER=google` is set. OpenRouter is still used for embeddings and fan-out sub-queries. Set `DECISION_PROVIDER` (`openrouter` | `google` | `typesafe`) if you want to override auto-detection.
 
 On Windows (PowerShell):
 
@@ -249,6 +258,29 @@ Every page also gets one embedding - from its title, H1, description and the sta
 6. **Selection** - thresholds from `config.json` (shared by all domains), one link per phrase, at most N links per page and M new links to one page (`max_links_per_target`, 5; 0 = no limit), best score first.
 7. **Report** (`report.py`) - the HTML report with the graph data (pages, links today, topic map, closest pages) built in.
 
+## Decision models & benchmark
+
+All three models below were evaluated side-by-side on 2026-12-21 via OpenRouter Decisions API v1 (`/api/v1/decisions`) on `tests/benchmark/krysmalski.pl` (48 Polish pages; **Track A**: 230 phrase-matched pairs, 224 labelled / 41 good; **Track B**: 55 fan-out/semantic candidates, 29 labelled / 4 good; 0 refusals and 0 errors):
+
+| Model | `score` AUC | `cannib` AUC | Brier ↓ | Default prec / rec | Recommended prec / rec | Track B phrases (`4/4` good) | p50 ms | Avg in tok | Cost / 1k pairs |
+|---|---|---|---|---|---|---|---|---|---|
+| `typesafe/jev-1.13` (default) | `0.942` | `0.753` | `0.1468` | `81.8%` / `43.9%` | — (see `evaluate`) | `19/55` (`1/1` @ `0.93`) | `173.9` | `1,908` | `$0.080` |
+| `typesafe/jev-1.16` | `0.909` | `0.735` | `0.1361` | `79.0%` / `36.6%` | retune on your labels | `26/55` (`1/2` @ `0.93`) | `185.4` | `1,908` | `$0.040` promo / `$0.080` reg. |
+| `google/gemini-decision-2` | **`0.947`** | **`0.832`** | **`0.1022`** | **`90.9%`** / `24.4%` | **`90.9%` / `48.8%`** (`0.75` / `0.70`) | **`12/55`** (`1/1` @ `0.93`) | `196.2` | **`1,407`** | `$0.141` |
+
+*How to choose:*
+- **`typesafe/jev-1.13`** stays the default for backwards compatibility with existing caches and thresholds.
+- **`google/gemini-decision-2`** is recommended for new runs needing the best ranking (especially cannibalisation detection: `+0.079` AUC) and probability calibration. Because it does not inflate scores into `0.95–0.99`, lower `score_min` to `0.80` (`90.0%` prec / `43.9%` rec) or set `score_min: 0.75, context_min: 0.70` (`90.9%` prec / `48.8%` rec). It uses 26% fewer Polish input tokens, so real cost is only `1.76×` Jev's regular rate (`~$0.032` vs `~$0.018` for 230 pairs).
+- **`typesafe/jev-1.16`** is TypeSafe's LTS release (supported through Dec 2028) with a 50% promo through Dec 31, 2026 (`$0.021/1M` → `$0.042/1M` from Jan 1, 2027), but it scored lower than `1.13` across all five signals on this Polish dataset — recalibrate before switching.
+
+Reproduce offline for `$0` using the cached responses in `tests/benchmark/krysmalski.pl/compare/`:
+
+```bash
+PYTHONPATH=src python tests/compare_models.py tests/benchmark/krysmalski.pl --offline
+```
+
+Full Polish write-up with calibration buckets, concrete examples, caveats, and ready configs: [docs/model-comparison.md](docs/model-comparison.md).
+
 ## Thresholds and quality checks (optional)
 
 The default thresholds (`src/internal_linking/config.json`) were set on hand-labelled samples. A `config.json` in the working directory, or `--config`, overrides them. To check or retune them on your own sites:
@@ -280,16 +312,17 @@ src/internal_linking/
 ├── ui/               # `ui`: the panel - local server (server.py) and page (index.html, app.js, app.css)
 ├── vendor/           # force-graph (MIT), inlined into the report
 ├── config.py         # thresholds (config.json)
-├── jev/client.py     # API client: Jev on TypeSafe or OpenRouter, POST with retries
+├── jev/client.py     # API client: OpenRouter /api/v1/decisions, TypeSafe, or Google AI Studio; POST with retries and pooling
 ├── jev/pairs.py      # questions per pair, answer → columns, hard rules
 └── quality/          # sample, label, evaluate
 tests/                # pytest, no network: pip install -e ".[dev]" && pytest
+tests/compare_models.py  # side-by-side benchmark across decision models (cached in tests/benchmark/*/compare/)
 tests/benchmark/      # a real run with hand labels, replayed by tests/bench.py on every change
 ```
 
 ## Notes
 
-- The API client is `jev/client.py`: Jev `jev-1.13.0` on TypeSafe's `/v1/systemone` when `TYPESAFE_API_KEY` is set (`TYPESAFE_MODEL` / `TYPESAFE_API_URL` override it), otherwise `typesafe/jev-1.13` on OpenRouter's alpha decisions endpoint, which may change (`JEV_MODEL` / `JEV_API_URL`). TypeSafe's own API may not report a cost per call - the report then says "billed by TypeSafe". Keep a pinned version rather than `jev-latest`: answers are cached per version and the thresholds were set on 1.13, while the alias moves without changing its name.
+- The API client is `jev/client.py`: OpenRouter's Decisions API v1 (`https://openrouter.ai/api/v1/decisions`, default `typesafe/jev-1.13`) by default, TypeSafe's `/v1/systemone` (`jev-1.13.0`) when `TYPESAFE_API_KEY` is set (`TYPESAFE_MODEL` / `TYPESAFE_API_URL`), or Google AI Studio (`generativelanguage.googleapis.com/v1beta/decisions`, `gemini-decision-2`) when `GEMINI_API_KEY` is set with `DECISION_MODEL=google/gemini-decision-2` or `DECISION_PROVIDER=google` (legacy `JEV_MODEL` / `JEV_API_URL` still work). Direct TypeSafe and Google APIs may not report a cost per call - the report then says "billed by TypeSafe" or "free tier / billed by Google". Keep a pinned model version rather than a moving alias: answers are cached per canonical version and thresholds depend on the model's calibration.
 - The crawler identifies itself as `internal-linking`, respects robots.txt and waits 0.5 s between requests by default (`--delay`). Only run it on sites you own or have permission to analyse.
 - **When something goes wrong** the command prints `! what happened - what to do` and exits with code 1 (130 after Ctrl+C). Run it again with `--debug` for the full trace, and report anything unexpected at [GitHub issues](https://github.com/krysmalskipl/internal-linking/issues).
 

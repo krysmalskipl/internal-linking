@@ -97,3 +97,41 @@ def test_sample_draws_one_match_type(tmp_path, capsys):
     ddir = setup(tmp_path, rows, labelled=False)
     sample.sample("example.pl", n=6, anchor_type="fanout")
     assert {r["anchor_type"] for r in read_csv(ddir / "sample_to_label.csv")} == {"fanout"}
+
+
+def test_label_server_ui_and_security(tmp_path):
+    import http.client
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+    from internal_linking.quality import label
+
+    csv_path = tmp_path / "sample_to_label.csv"
+    rows = [{"ok": "", "source_url": "https://ex.pl/a/", "target_url": "https://ex.pl/b/",
+             "source_title": "A", "target_title": "B", "anchor": "foo", "anchor_type": "fanout",
+             "subquery": "jak zrobić foo", "passage_similarity": "0.82", "snippet": "test <mark>foo</mark>"}]
+    write_csv(csv_path, rows, list(rows[0].keys()))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    token = "lbl-token"
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), label.make_handler(csv_path, rows, list(rows[0].keys()), rows, port, token))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        def req(method, path, body=None, host=f"127.0.0.1:{port}", tok=token):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request(method, path, body=body, headers={"Host": host, "X-Token": tok, "Content-Type": "application/json"})
+            r = c.getresponse()
+            return r.status, r.read().decode("utf-8", "replace")
+
+        st, html = req("GET", "/")
+        assert st == 200 and "No (N)" in html and "Nie (N)" not in html
+        assert 'fanout: "fan-out"' in html and 'esc(it.source_url)' in html and 'data-token="lbl-token"' in html
+        assert req("GET", "/", host="evil.example:80")[0] == 403
+        assert req("POST", "/label", json.dumps({"idx": 0, "ok": "1"}), tok="wrong")[0] == 403
+        assert req("POST", "/label", json.dumps({"idx": 0, "ok": "1"}))[0] == 204
+        assert read_csv(csv_path)[0]["ok"] == "1"
+        assert req("POST", "/label", json.dumps({"idx": 99, "ok": "1"}))[0] == 400
+    finally:
+        httpd.shutdown()
+

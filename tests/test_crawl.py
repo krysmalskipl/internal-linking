@@ -111,3 +111,31 @@ def test_pages_without_a_charset_header_are_read_by_their_meta_charset(monkeypat
                         ("<p>Sprawdź</p>".encode(), "text/html")]:
         monkeypatch.setattr(crawl_mod.session, "get", lambda url, timeout: response(body, ctype))
         assert "Sprawdź" in crawl_mod.fetch("https://example.pl/").text
+
+
+def test_gzipped_and_namespaceless_sitemaps_are_parsed(monkeypatch):
+    import gzip
+    xml_ns = (b'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+              b'<url><loc>https://example.pl/gz/</loc></url></urlset>')
+    xml_plain = b'<urlset><url><loc>https://example.pl/plain/</loc></url></urlset>'
+    assert crawl_mod.parse_sitemap(gzip.compress(xml_ns)) is not None
+    assert crawl_mod.parse_sitemap(b"\x1f\x8bnot-gzip") is None
+    data = {"https://example.pl/s.xml.gz": gzip.compress(xml_ns), "https://example.pl/p.xml": xml_plain}
+    monkeypatch.setattr(crawl_mod, "fetch", lambda url: types.SimpleNamespace(ok=True, content=data[url]))
+    assert crawl_mod.sitemap_urls("https://example.pl/s.xml.gz") == ["https://example.pl/gz/"]
+    assert crawl_mod.sitemap_urls("https://example.pl/p.xml") == ["https://example.pl/plain/"]
+
+
+def test_fetch_retries_transient_status(monkeypatch):
+    import requests
+    bad = requests.Response()
+    bad.status_code, bad._content, bad.headers["content-type"] = 503, b"", "text/html"
+    good = requests.Response()
+    good.status_code, good._content, good.headers["content-type"] = 200, b"<p>ok</p>", "text/html; charset=utf-8"
+    replies = iter([bad, good])
+    waits = []
+    monkeypatch.setattr(crawl_mod.session, "get", lambda url, timeout: next(replies))
+    monkeypatch.setattr(crawl_mod.time, "sleep", waits.append)
+    r = crawl_mod.fetch("https://example.pl/a/")
+    assert r is not None and r.status_code == 200 and len(waits) == 1
+

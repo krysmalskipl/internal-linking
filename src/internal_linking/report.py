@@ -121,12 +121,13 @@ def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links
         "run_at": run.get("run_at", ""),  # when `run` made the suggestions
         "built_at": now(),                # when this file was written (a rebuild: later)
         "defaults": {"score": round(cfg["score_min"] * 100), "ctx": round(cfg["context_min"] * 100),
-                     "anc": round(cfg["anchor_min"] * 100), "val": 0,
+                     "anc": round(cfg["anchor_min"] * 100), "val": round(cfg.get("value_min", 0) * 100),
                      "can": round(cfg["cannibalisation_max"] * 100),
                      "sim": round(cfg.get("similarity_min", 0) * 100), "max": max_links,
                      "msc": round(cfg.get("meaning_score_min", 0) * 100),
                      "maxt": min(cfg.get("max_links_per_target") or NO_LIMIT, NO_LIMIT)},
         "no_limit": NO_LIMIT,
+        "model": run.get("model", ""),
         "stats": stats or run.get("stats", {}),
         "embeddings": f"{model}, {dims} dimensions" if vectors else "",
         "agent": agent.guidelines(domain),
@@ -416,7 +417,8 @@ const REASONS = { cannibalisation:"the phrase is the source page's own topic", o
   low_similarity:"the two pages are far apart in meaning (embeddings)",
   too_generic:"phrase too generic", wrong_intent:"reader expects another kind of page here",
   navigation_or_template:"list, navigation or repeated block", limit:"per-page limit - better links won", target_limit:"per-target limit - better links to this page won",
-  duplicate_phrase:"this phrase already carries a better link", not_judged:"not judged by Jev (API error)",
+  duplicate_phrase:"this phrase already carries a better link", not_judged:"not judged by decision model (API error)",
+  refused:"refused by decision model (safety filter)",
   filtered:"hidden by type, language, keyword or search filter" };
 const KEY = "il-filters:" + D.domain;
 const langs = [...new Set(rows.map(r => r.l).filter(Boolean))];
@@ -450,7 +452,8 @@ const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
 $("sub").textContent = D.domain + " · " + (D.run_at ? "run " + timeOf(D.run_at) : "report " + timeOf(D.built_at)) +
   (D.run_at && timeOf(D.run_at) !== timeOf(D.built_at) ? " · report rebuilt " + timeOf(D.built_at) : "") +
   " · " + rows.length + " suggestions judged" +
-  (D.stats["Jev cost"] ? " · Jev cost " + D.stats["Jev cost"] : "") +
+  (D.model ? " · model " + D.model : "") +
+  (D.stats["Jev cost"] ? " · cost " + D.stats["Jev cost"] : "") +
   (D.embeddings ? " · embeddings: " + D.embeddings + (D.stats["Embeddings cost"] ? " (" + D.stats["Embeddings cost"] + ")" : "") : "");
 if (!rows.some(r => r.si != null)) $("f-sim-wrap").hidden = true;
 if (!(D.graph && D.graph.nodes.length)) { $("tab-graph").hidden = true; if (S.view === "graph") S.view = "out"; }
@@ -743,8 +746,10 @@ function agentMarkdown(list) {
   const by = new Map(), oneLine = x => String(x ?? "").split(/\s+/).filter(Boolean).join(" ");
   for (const r of list) { if (!by.has(r.s)) by.set(r.s, []); by.get(r.s).push(r); }
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const hasMeaning = rows.some(r => r.ty === "fanout" || r.ty === "semantic");
   const filters = `thresholds: score ≥ ${S.score}%, context ≥ ${S.ctx}%, anchor ≥ ${S.anc}%, cannibalisation < ${S.can}%, ` +
-    `at most ${S.max} per page` + (S.maxt < NO_LIMIT ? `, at most ${S.maxt} to one page` : "") + (S.val ? `, value ≥ ${S.val}%` : "") + (S.sim ? `, page similarity ≥ ${S.sim}%` : "");
+    `at most ${S.max} per page` + (S.maxt < NO_LIMIT ? `, at most ${S.maxt} to one page` : "") + (S.val ? `, value ≥ ${S.val}%` : "") + (S.sim ? `, page similarity ≥ ${S.sim}%` : "") +
+    (hasMeaning && S.msc > S.score ? `, fan-out / semantic score ≥ ${S.msc}%` : "");
   const tpath = u => { try { const x = new URL(u); return (x.pathname || "/") + x.search; } catch (e) { return u; } };
   const lines = [`# Internal links to insert - ${D.domain}`, "",
     `${plural(list.length, "link")} on ${plural(by.size, "page")} · generated ${stamp().replace(/-(\d\d)(\d\d)$/, " $1:$2")} ` +
@@ -753,6 +758,17 @@ function agentMarkdown(list) {
   for (const [s, rs] of by) {
     lines.push(`### ${tpath(s)} - ${rs[0].st || ""}`, "", `Page: ${s}`, "");
     rs.forEach((r, i) => lines.push(`${i + 1}. Link text: \`${r.a}\` → \`${tpath(r.t)}\` - ${r.tt || ""}`, `   > ${oneLine(r.c)}`, ""));
+  }
+  if (BROKEN.length) {
+    lines.push("## Broken links to repair", "",
+      "These links already exist but point to an address that no longer loads (404 or 410). Change only " +
+      "the address to the one given - keep the link text - and skip a link whose page you are not sure " +
+      "about (no suggested address).", "");
+    BROKEN.forEach((b, i) => {
+      const fix = b.t ? `→ change to \`${tpath(b.t)}\` - ${b.tt || ""}` : "→ no matching page found - leave it and report it";
+      lines.push(`${i + 1}. On ${b.s}: link text \`${b.a}\` points to \`${tpath(b.u)}\` (${b.c}) ${fix}`,
+        `   > ${oneLine(b.x)}`, "");
+    });
   }
   const cell = x => { x = oneLine(x); return /[",\r\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
   lines.push("## For `internal-linking verify` - do not edit", "", "```csv", "source_url,anchor,target_url,context",

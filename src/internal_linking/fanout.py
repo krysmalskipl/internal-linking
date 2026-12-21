@@ -42,7 +42,7 @@ GSC_PER_HUB = 30         # top GSC queries per hub, by impressions
 PER_HUB = 6              # link opportunities per hub sent to Jev, best first
 SEMANTIC_PER_TARGET = 3  # source passages per target sent to Jev, best first
 CONTENT_CHARS = 1500
-COST_PER_HUB = 0.0003    # estimate for --dry-run: about 800 tokens in and 400 out (DeepSeek V4 Pro)
+COST_PER_HUB = 0.0008    # estimate for --dry-run: about 800 tokens in and 400 out (DeepSeek V4 Pro)
 COST_PER_PASSAGE = 0.000002
 LANG_NAMES = {"pl": "Polish", "en": "English"}
 STATES = ["hub", "linked", "unlinked", "gap"]
@@ -311,12 +311,20 @@ def coverage(site: dict, hubs: list[int], queries: dict[int, list[dict]], qvec: 
     minimum = cfg["fanout_answer_min"]
     items = []
     for h in hubs:
+        qs = queries.get(h, [])
+        if not qs:
+            continue
         linked = already_linked(pages[h], site["sitewide"])
         allowed = ok & (lang_of == pages[h]["lang"])
         allowed[h] = False
         on_hub, elsewhere = page_of == h, allowed[page_of] if len(found) else np.zeros(0, dtype=bool)
-        for q in queries.get(h, []):
-            scores = pmat @ qvec[q["query"]] if len(found) else np.zeros(0)
+        if len(found):
+            qmat = np.stack([qvec[q["query"]] for q in qs])
+            scores_mat = pmat @ qmat.T
+        else:
+            scores_mat = np.zeros((0, len(qs)))
+        for qi, q in enumerate(qs):
+            scores = scores_mat[:, qi]
             n_hub, s_hub = pas.best(scores, on_hub)
             n_best, s_best = pas.best(scores, elsewhere)
             item = {**q, "hub": h, "hub_similarity": s_hub, "hub_block": found[n_hub]["block"] if n_hub >= 0 else -1,
@@ -389,8 +397,8 @@ def semantic_candidates(site: dict, found: list[dict], pmat: np.ndarray, ok: np.
     return out, cost
 
 
-def pick_anchors(cands: list[dict], site: dict, ddir: Path, workers: int) -> float:
-    """Jev picks each candidate's link text among its passage's phrases (cached in
+def pick_anchors(cands: list[dict], site: dict, ddir: Path, workers: int, min_prob: float = 0.0) -> float:
+    """Decision model picks each candidate's link text among its passage's phrases (cached in
     jev_anchors.jsonl); sets c["phrase"] - None when no phrase fits - and returns the cost."""
     pages, titles = site["pages"], site["titles"]
     path = ddir / "jev_anchors.jsonl"
@@ -413,6 +421,8 @@ def pick_anchors(cands: list[dict], site: dict, ddir: Path, workers: int) -> flo
 
     def ask(x: tuple) -> dict:
         resp = pairs.choose_anchor(x[0], x[1])
+        if pairs.is_refusal(resp):
+            return {"_refused": True}
         if not pairs.anchor_well_formed(resp, x[2]):
             raise JevError(f"unexpected answer format: {json.dumps(resp)[:200]}")
         return resp
@@ -420,14 +430,19 @@ def pick_anchors(cands: list[dict], site: dict, ddir: Path, workers: int) -> flo
     cost = 0.0
     if asks:
         jev_endpoint()  # fail fast with a clear message when no key is set
-        print(f"choosing link text with Jev for {len(asks)} passages ({len(cands) - len(asks)} cached or without a phrase)...")
-        for k, resp in call_all(ask, asks, workers, "Jev link text", "passages"):
+        print(f"choosing link text with {version} for {len(asks)} passages ({len(cands) - len(asks)} cached or without a phrase)...")
+        for k, resp in call_all(ask, asks, workers, "Decision link text", "passages"):
+            if resp.get("_refused"):
+                print("  ! Decision model refused link-text choice (safety filter)")
+                continue
             append_jsonl(path, {"key": k, "response": resp})
             cache[k] = resp
             cost += resp.get("usage", {}).get("cost", 0) or 0
     for c in cands:
         if c.get("key") in cache:
             c["phrase"], c["phrase_p"] = pairs.chosen_anchor(cache[c["key"]], c["phrases"])
+            if c["phrase"] and min_prob and c.get("phrase_p", 1.0) < min_prob:
+                c["phrase"] = None
     return cost
 
 
@@ -444,11 +459,12 @@ def to_rows(cands: list[dict], site: dict) -> list[dict]:
 
 # ---- the whole step ---------------------------------------------------------------------------
 
-def run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str, existing: set[tuple[str, str]]) -> tuple[list[dict], dict, float]:
+def run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str, existing: set[tuple[str, str]],
+        site: dict | None = None) -> tuple[list[dict], dict, float]:
     """Fan-out (--fanout) and semantic (--semantic) candidates for `run`: rows to judge, what the
     results need (coverage items, hubs) and the cost of the model, the embeddings and the link-text calls."""
-    site, cands, items, hubs, gsc_n, cost = candidates(pages, cfg, args, ddir, domain, existing)
-    cost += pick_anchors(cands, site, ddir, args.workers)
+    site, cands, items, hubs, gsc_n, cost = candidates(pages, cfg, args, ddir, domain, existing, site=site)
+    cost += pick_anchors(cands, site, ddir, args.workers, min_prob=cfg.get("anchor_pick_min", 0) or 0)
     for c in cands:
         if c["kind"] == "fanout" and not c["phrase"]:
             c["item"]["link"] = "no phrase in the passage" if not c["phrases"] else "no fitting link text"
@@ -463,13 +479,15 @@ def run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str, existing: s
 
 
 def candidates(pages: list[dict], cfg: dict, args, ddir: Path, domain: str,
-               existing: set[tuple[str, str]]) -> tuple[dict, list[dict], list[dict], list[int], int, float]:
+               existing: set[tuple[str, str]],
+               site: dict | None = None) -> tuple[dict, list[dict], list[dict], list[int], int, float]:
     """Everything before the link text: (site, candidates, coverage items, hubs, GSC queries used, cost).
     A candidate is {i: source, j: target, b: block, query, sim, kind}."""
     from .pipeline import load_url_list, prepare
 
-    site = prepare(pages, cfg, args.sources, args.targets, load_url_list(args.sources_file, domain),
-                   load_url_list(args.targets_file, domain))
+    site = site if site is not None else prepare(pages, cfg, args.sources, args.targets,
+                                                 load_url_list(args.sources_file, domain),
+                                                 load_url_list(args.targets_file, domain))
     pages, workers = site["pages"], args.workers
     ok = target_ok(site, args.targets, load_url_list(args.targets_file, domain))
     found = pas.passages(pages)
@@ -501,7 +519,8 @@ def candidates(pages: list[dict], cfg: dict, args, ddir: Path, domain: str,
 
 def dry_run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str) -> dict:
     """What --fanout / --semantic would send, without calling anything."""
-    from .pipeline import COST_PER_PAIR, load_url_list, prepare
+    from .jev.client import cost_per_pair
+    from .pipeline import load_url_list, prepare
 
     site = prepare(pages, cfg, args.sources, args.targets, load_url_list(args.sources_file, domain),
                    load_url_list(args.targets_file, domain))
@@ -522,8 +541,9 @@ def dry_run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str) -> dict
     if args.semantic:
         ok = target_ok(site, args.targets, load_url_list(args.targets_file, domain))
         jev_max += int(ok.sum()) * SEMANTIC_PER_TARGET * 2
+    per_call = cost_per_pair()
     print(f"passages to embed: {new_passages} of {len(found)} (estimated ${new_passages * COST_PER_PASSAGE:.3f}); "
-          f"Jev: at most {jev_max} more calls - link text and judgement, 2 per pair, ${jev_max * COST_PER_PAIR:.3f} at most")
+          f"{jev_version()}: at most {jev_max} more calls - link text and judgement, 2 per pair, ${jev_max * per_call:.3f} at most")
     return {"hubs to ask": calls, "passages to embed": new_passages, "Jev calls at most": jev_max}
 
 

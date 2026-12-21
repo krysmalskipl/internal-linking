@@ -7,6 +7,7 @@ on 127.0.0.1 only.
 import html
 import json
 import re
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..common import data_dir, read_csv, read_jsonl, write_csv
@@ -43,23 +44,25 @@ button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:12
 .path { color:var(--muted); font-size:13px; font-family:ui-monospace,Menlo,monospace }
 .help { color:var(--muted); font-size:14px; margin:0 0 18px }
 .done { text-align:center; padding:40px 22px }
-</style></head><body><main>
+</style></head><body data-token="__TOKEN__"><main>
 <p class="help">Would the suggested link help the reader? <b>Yes</b> = you would add it yourself.
 <b>No</b> = unrelated topic or the link adds nothing. Shortcuts: Y / N / space (skip).</p>
 <div class="top"><span id="count"></span><span id="stat"></span></div>
 <div class="bar"><i id="prog"></i></div>
 <div id="app"></div>
 </main><script>
+const TOKEN = document.body.dataset.token;
 const items = __ITEMS__;
+const MATCH_LABELS = { exact: "exact match", partial: "partial match", fanout: "fan-out", semantic: "semantic" };
 let i = items.findIndex(x => x.ok === "");
 if (i < 0) i = items.length;
-const path = u => esc(new URL(u).pathname);
-const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const path = u => { try { return esc(new URL(u).pathname); } catch (e) { return esc(u); } };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function render() {
   const done = items.filter(x => x.ok !== "").length;
   document.getElementById("count").textContent = `Labelled ${done} of ${items.length}`;
   document.getElementById("stat").textContent = `Yes: ${items.filter(x=>x.ok==="1").length} · No: ${items.filter(x=>x.ok==="0").length}`;
-  document.getElementById("prog").style.width = (100 * done / items.length) + "%";
+  document.getElementById("prog").style.width = (items.length ? 100 * done / items.length : 100) + "%";
   const app = document.getElementById("app");
   if (i >= items.length) {
     app.innerHTML = `<div class="card done"><p class="q">Done - thanks!</p>
@@ -69,17 +72,20 @@ function render() {
   }
   const it = items[i];
   const prev = it.ok === "1" ? "Your answer: Yes" : it.ok === "0" ? "Your answer: No" : "";
+  const mtype = MATCH_LABELS[it.anchor_type] || it.anchor_type || "match";
+  const psim = it.passage_similarity ? ` · passage ${Math.round(parseFloat(it.passage_similarity) * 100)}%` : "";
   app.innerHTML = `<div class="card">
     <p class="q">Add a link from “${esc(it.source_title)}” to “${esc(it.target_title)}”?</p>
     <div class="lbl">Page that would get the link</div>
-    <div><a href="${it.source_url}" target="_blank">${esc(it.source_title)}</a> <span class="path">${path(it.source_url)}</span></div>
+    <div><a href="${esc(it.source_url)}" target="_blank">${esc(it.source_title)}</a> <span class="path">${path(it.source_url)}</span></div>
     <div class="lbl">Page the link would point to</div>
-    <div><a href="${it.target_url}" target="_blank">${esc(it.target_title)}</a> <span class="path">${path(it.target_url)}</span></div>
-    <div class="lbl">Phrase in the text that would carry the link (${it.anchor_type === "exact" ? "exact match" : "partial match"})</div>
+    <div><a href="${esc(it.target_url)}" target="_blank">${esc(it.target_title)}</a> <span class="path">${path(it.target_url)}</span></div>
+    <div class="lbl">Phrase in the text that would carry the link (${esc(mtype)}${esc(psim)})</div>
+    ${it.subquery ? `<div class="note" style="margin-top:6px">Sub-query: <b>${esc(it.subquery)}</b></div>` : ""}
     <div class="snip">${it.snippet || esc(it.anchor)}</div>
     ${it.in_menu === "1" ? `<div class="note">This page is already in the site menu - the question is about an extra link in the content.</div>` : ""}
     <div class="btns"><button class="yes" onclick="answer('1')">Yes (Y)</button>
-      <button class="no" onclick="answer('0')">Nie (N)</button>
+      <button class="no" onclick="answer('0')">No (N)</button>
       <button class="skip" onclick="answer('')">Not sure / skip</button></div>
     <div class="nav"><button onclick="go(-1)">← previous</button><span style="color:var(--muted)">${prev}</span>
       <button onclick="go(1)">next →</button></div></div>`;
@@ -87,7 +93,7 @@ function render() {
 function go(d) { i = Math.max(0, Math.min(items.length, i + d)); render(); }
 async function answer(v) {
   items[i].ok = v;
-  await fetch("/label", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({idx:i, ok:v})});
+  await fetch("/label", {method:"POST", headers:{"Content-Type":"application/json", "X-Token": TOKEN}, body:JSON.stringify({idx:i, ok:v})});
   i++; render();
 }
 document.addEventListener("keydown", e => {
@@ -112,6 +118,56 @@ def snippet(text: str, anchor: str, width: int = 160) -> str:
             + html.escape(after) + ("…" if end < len(text) else ""))
 
 
+def make_handler(path, rows: list[dict], fields: list[str], items: list[dict], port: int, token: str):
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def _check_host(self) -> bool:
+            if self.headers.get("Host") not in hosts:
+                self.send_response(403)
+                self.end_headers()
+                return False
+            return True
+
+        def do_GET(self):
+            if not self._check_host():
+                return
+            body = (PAGE.replace("__TOKEN__", token)
+                    .replace("__ITEMS__", json.dumps(items, ensure_ascii=False).replace("</", "<\\/")).encode())
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if not self._check_host():
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n > 0 else b""
+            if not secrets.compare_digest(self.headers.get("X-Token", ""), token):
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                data = json.loads(raw or b"{}")
+                idx, ok = int(data["idx"]), str(data["ok"])
+                if not 0 <= idx < len(rows) or ok not in ("", "0", "1"):
+                    raise ValueError("bad index or label")
+            except (KeyError, TypeError, ValueError):
+                self.send_response(400)
+                self.end_headers()
+                return
+            rows[idx]["ok"] = items[idx]["ok"] = ok
+            write_csv(path, rows, fields)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    return Handler
+
+
 def serve(domain: str, port: int = 8765) -> None:
     ddir = data_dir(domain)
     path = ddir / "sample_to_label.csv"
@@ -121,27 +177,9 @@ def serve(domain: str, port: int = 8765) -> None:
     # the passage saved by `run` (context column); older samples fall back to the page text
     items = [{**r, "snippet": snippet(r.get("context") or texts.get(r["source_url"], ""), r.get("anchor", ""))}
              for r in rows]
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = PAGE.replace("__ITEMS__", json.dumps(items, ensure_ascii=False).replace("</", "<\\/")).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_POST(self):
-            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            rows[data["idx"]]["ok"] = items[data["idx"]]["ok"] = data["ok"]
-            write_csv(path, rows, fields)
-            self.send_response(204)
-            self.end_headers()
-
-        def log_message(self, *a):
-            pass
-
+    token = secrets.token_urlsafe(24)
     print(f"labelling {len(rows)} pairs: http://localhost:{port}  (Ctrl+C to stop)")
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", port), make_handler(path, rows, fields, items, port, token)).serve_forever()
 
 
 def add_parser(sub) -> None:

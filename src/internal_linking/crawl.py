@@ -7,6 +7,7 @@ are then removed from the content (strip_boilerplate), so any theme works withou
 and so are excerpts of other pages on listings - tag, category and blog index pages (strip_excerpts).
 Respects robots.txt Disallow rules and Crawl-delay for the "internal-linking" user agent.
 """
+import gzip
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -19,7 +20,7 @@ from bs4 import BeautifulSoup
 
 from . import __version__
 from .common import data_dir, is_internal, norm_url, write_jsonl
-from .jev.client import short_error
+from .jev.client import retry_after, short_error
 
 ROBOTS_AGENT = "internal-linking"
 UA = f"Mozilla/5.0 (compatible; {ROBOTS_AGENT}/{__version__}; +https://github.com/krysmalskipl/internal-linking)"
@@ -32,6 +33,7 @@ BOILERPLATE_SHARE = 0.3  # a block repeated on this share of pages (min. 3) is p
 BOILERPLATE_PAGES = 5    # ...and so is one repeated verbatim on this many pages
 EXCERPT_WORDS = 8        # a block this long that repeats another page's description or text is an excerpt
 TRUNCATED = re.compile(r"\s*(?:…|\.\.\.|\[(?:…|\.\.\.)\]|czytaj dalej|czytaj więcej|read more|continue reading)\s*$")
+TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 
 session = requests.Session()
 session.headers["User-Agent"] = UA
@@ -40,11 +42,23 @@ session.headers["User-Agent"] = UA
 META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?\s*([\w-]+)""", re.I)
 
 
-def fetch(url: str) -> requests.Response | None:
-    try:
-        r = session.get(url, timeout=30)
-    except requests.RequestException as e:
-        print(f"  ! {url}: {short_error(e)}")
+def fetch(url: str, retries: int = 2) -> requests.Response | None:
+    r = None
+    for attempt in range(retries + 1):
+        try:
+            r = session.get(url, timeout=30)
+        except requests.RequestException as e:
+            if attempt == retries:
+                print(f"  ! {url}: {short_error(e)}")
+                return None
+            time.sleep(1.5 ** attempt)
+            continue
+        if r.status_code in TRANSIENT_STATUSES and attempt < retries:
+            wait = min(retry_after(r) or 1.5 ** attempt, 30)
+            time.sleep(wait)
+            continue
+        break
+    if r is None:
         return None
     # without a charset in the header requests assumes Latin-1 for HTML, which garbles Polish
     # letters: the page's own <meta charset> decides, else UTF-8
@@ -74,12 +88,21 @@ def load_robots(base: str) -> tuple[robotparser.RobotFileParser, list[str]]:
     return rp, sitemaps
 
 
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
 def parse_sitemap(xml: bytes) -> ET.Element | None:
+    if xml[:2] == b"\x1f\x8b":
+        try:
+            xml = gzip.decompress(xml)
+        except (OSError, EOFError):
+            return None
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
         return None
-    return root if root.tag in (f"{NS}urlset", f"{NS}sitemapindex") else None
+    return root if _local_tag(root.tag) in ("urlset", "sitemapindex") else None
 
 
 def find_sitemap(base: str, declared: list[str]) -> str:
@@ -101,8 +124,8 @@ def sitemap_urls(url: str, seen: set[str] | None = None) -> list[str]:
     if root is None:
         print(f"  ! skipped sitemap {url}")
         return []
-    locs = [el.text.strip() for el in root.iter(f"{NS}loc") if el.text]
-    if root.tag == f"{NS}sitemapindex":
+    locs = [el.text.strip() for el in root.iter() if _local_tag(el.tag) == "loc" and el.text]
+    if _local_tag(root.tag) == "sitemapindex":
         return [u for sub in locs for u in sitemap_urls(sub, seen)]
     return locs
 
@@ -342,7 +365,8 @@ def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5) -> list[d
             skipped[url] = "disallowed by robots.txt"
             continue
         r = fetch(url)
-        time.sleep(delay)
+        if i < len(urls):
+            time.sleep(delay)
         if r is None or r.status_code != 200:
             skipped[url] = f"status {getattr(r, 'status_code', 'error')}"
             continue

@@ -107,3 +107,33 @@ def test_run_repairs_a_broken_link_instead_of_adding_a_new_one(tmp_path, monkeyp
     assert read_csv(ddir / "broken_links.csv")[0]["suggested_url"] == pair[1]
     assert "## Broken links to repair" in (ddir / "links-for-agent.md").read_text(encoding="utf-8")
     assert "Broken links" in (ddir / "report.html").read_text(encoding="utf-8")
+
+
+def test_soft_404_without_charset_header_and_naive_cached_timestamp(tmp_path, monkeypatch):
+    import json
+    import requests
+    from datetime import datetime
+
+    r = requests.Response()
+    r.status_code = 200
+    r.url = f"https://{OLD}"
+    r.headers["content-type"] = "text/html"
+    r._content = "<html><head><meta charset='utf-8'><title>Nie znaleziono strony</title></head></html>".encode()
+    calls = []
+
+    def fake_get(url, timeout, allow_redirects):
+        calls.append(url)
+        return r
+
+    monkeypatch.setattr(broken.session, "get", fake_get)
+    monkeypatch.setattr(broken.time, "sleep", lambda s: None)
+    found = broken.find(site_with_a_broken_link(), tmp_path)
+    assert [b["status"] for b in found] == ["soft 404"] and len(calls) == 1
+
+    # rewrite cached entry with a naive timestamp from today - must not raise TypeError
+    naive = datetime.now().isoformat(timespec="minutes")
+    (tmp_path / broken.CACHE).write_text(
+        json.dumps({"url": OLD, "status": "soft 404", "final": OLD, "checked": naive}) + "\n", encoding="utf-8")
+    found_again = broken.find(site_with_a_broken_link(), tmp_path)
+    assert [b["status"] for b in found_again] == ["soft 404"] and len(calls) == 1
+

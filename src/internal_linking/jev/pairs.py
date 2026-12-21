@@ -236,6 +236,12 @@ def summarize(resp: dict, lang: str = "pl") -> dict:
     }
 
 
+def is_refusal(resp: dict) -> bool:
+    """True when the provider declined at least one question (e.g. safety filter refusal)."""
+    answers = resp.get("answers") if isinstance(resp, dict) else None
+    return isinstance(answers, dict) and any(isinstance(v, dict) and v.get("type") == "refusal" for v in answers.values())
+
+
 def well_formed(resp: dict, lang: str = "pl") -> bool:
     """The answer has every field summarize() reads - an error page or a changed API format does not."""
     try:
@@ -256,6 +262,8 @@ def reject_reason(row: dict, cfg: dict) -> str:
         return "off_topic"
     if row["jev_anchor"] < cfg["anchor_min"]:
         return "weak_anchor"
+    if row.get("jev_value", 1) < cfg.get("value_min", 0):
+        return "low_value"
     if row.get("similarity") is not None and row["similarity"] < cfg.get("similarity_min", 0):
         return "low_similarity"  # the two pages are far apart in meaning (embeddings.py)
     if row["score"] < cfg["score_min"]:

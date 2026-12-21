@@ -89,3 +89,49 @@ def test_jev_version_is_named_the_same_on_both_providers(monkeypatch, tmp_path):
     assert client.jev_version() == "jev-1.13"  # jev-1.13.0 on TypeSafe
     monkeypatch.setenv("TYPESAFE_MODEL", "jev-1.14.0")
     assert client.jev_version() == "jev-1.14"
+
+
+def test_refusal_is_detected_and_not_cached_or_counted_as_failure(tmp_path, monkeypatch):
+    from internal_linking import pipeline
+    from internal_linking.common import read_jsonl
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("DECISION_PROVIDER", raising=False)
+    refusal = {"answers": {"kontekst": {"type": "refusal"}}}
+    assert pairs.is_refusal(refusal) and not pairs.is_refusal(response())
+    rows = [{"_state": {"i": 0}, "lang": "pl", "source_url": "/a", "target_url": "/b", "anchor": "x"},
+            {"_state": {"i": 1}, "lang": "pl", "source_url": "/a", "target_url": "/c", "anchor": "y"}]
+    answers = iter([refusal, response()])
+    monkeypatch.setattr(pairs, "judge", lambda state, lang: next(answers))
+    pipeline.judge(rows, tmp_path, workers=1)  # 50% refused must NOT trigger the 20% error abort
+    assert len(read_jsonl(tmp_path / "jev_pairs.jsonl")) == 1
+    assert rows[0]["decision_reason"] == "refused" and rows[1]["score"] == 0.95
+    pipeline.select(rows, {"score_min": 0.9, "context_min": 0.5, "anchor_min": 0.5, "cannibalisation_max": 0.7}, 3)
+    assert rows[0]["decision_reason"] == "refused" and rows[1]["decision"] == "accept"
+
+
+def test_value_min_rejects_low_value_pairs():
+    row = {"score": 0.95, "jev_context": 0.9, "jev_anchor": 0.9, "jev_value": 0.4,
+           "jev_cannibalisation": 0.1, "jev_verdict": "ok"}
+    cfg = {"score_min": 0.9, "context_min": 0.5, "anchor_min": 0.5, "cannibalisation_max": 0.7, "value_min": 0.5}
+    assert pairs.reject_reason(row, cfg) == "low_value"
+    assert pairs.reject_reason(row, {**cfg, "value_min": 0}) == ""
+
+
+def test_orphan_boost_prefers_unlinked_targets_when_enabled():
+    from collections import Counter
+    from internal_linking import pipeline
+
+    cfg = {"score_min": 0.9, "context_min": 0.5, "anchor_min": 0.5, "cannibalisation_max": 0.7, "orphan_boost": 0.03}
+    rows = [
+        {"source_url": "https://ex.pl/a/", "target_url": "https://ex.pl/popular/", "anchor": "x", "score": 0.96,
+         "jev_context": 0.9, "jev_anchor": 0.9, "jev_value": 0.75, "jev_cannibalisation": 0.1, "jev_verdict": "ok"},
+        {"source_url": "https://ex.pl/a/", "target_url": "https://ex.pl/orphan/", "anchor": "y", "score": 0.94,
+         "jev_context": 0.9, "jev_anchor": 0.9, "jev_value": 0.75, "jev_cannibalisation": 0.1, "jev_verdict": "ok"},
+    ]
+    inbound = Counter({"ex.pl/popular/": 10})
+    pipeline.select(rows, cfg, max_links=1, inbound=inbound)
+    assert rows[1]["decision"] == "accept" and rows[0]["decision_reason"] == "limit"
+

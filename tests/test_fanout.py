@@ -383,3 +383,30 @@ def test_pairs_found_by_meaning_meet_a_stricter_score():
     assert pairs.reject_reason({**row, "anchor_type": "partial"}, cfg) == ""
     assert pairs.reject_reason({**row, "anchor_type": "fanout"}, cfg) == "low_score"
     assert pairs.reject_reason({**row, "anchor_type": "semantic", "score": 0.96}, cfg) == ""
+
+
+def test_polish_nouns_ending_in_c_are_allowed_at_phrase_edges():
+    text = "Sprawdź widoczność w AI oraz jakość treści i szybkość strony, a nie tylko ilość linków."
+    found = passages.phrase_candidates(text, "pl", "widoczność jakość szybkość treść ilość")
+    assert "widoczność w AI" in found
+    assert "jakość treści" in found
+    assert "szybkość strony" in found
+    assert "ilość linków" in found
+    assert not passages.edge_word("rozróżnić", "rozróżnić", "pl")
+    assert passages.edge_word("treść", "treść", "pl")
+    assert passages.edge_word("widoczność", "widoczność", "pl")
+
+
+def test_query_text_only_adds_instruct_prefix_for_qwen_models():
+    assert passages.query_text("seo", model="qwen/qwen3-embedding-8b").startswith("Instruct: ")
+    assert passages.query_text("seo", model="openai/text-embedding-3-small") == "seo"
+    assert passages.query_text("seo", model="google/gemini-embedding-2") == "seo"
+
+
+def test_anchor_pick_min_filters_low_probability_anchor_picks(api, tmp_path, monkeypatch):
+    monkeypatch.setattr(pairs, "choose_anchor", lambda state, qs: {
+        "answers": {"fraza": {"choice": "f1", "probabilities": {"f1": 0.45}}}})
+    rows, _, _ = fanout.run(tyre_site(), {**CFG, "anchor_pick_min": 0.6}, args(fanout_pages="^/opony/"),
+                            tmp_path, "example.pl", set())
+    assert rows == []
+

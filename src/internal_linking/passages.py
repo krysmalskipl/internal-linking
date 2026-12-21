@@ -46,9 +46,13 @@ def passages(pages: list[dict]) -> list[dict]:
     return out
 
 
-def query_text(query: str, task: str = QUERY_TASK) -> str:
-    """A query as Qwen3 Embedding expects it: the task instruction, then the query."""
-    return f"Instruct: {task}\nQuery: {query}"
+def query_text(query: str, task: str = QUERY_TASK, model: str | None = None) -> str:
+    """Formats a query for the embedding model: Qwen3 Embedding expects an instruction prefix,
+    while other models (OpenAI, Gemini, BGE, etc.) perform better on the plain query."""
+    model_name = (model or embeddings.settings()[0]).lower()
+    if "qwen" in model_name or "instruct" in model_name:
+        return f"Instruct: {task}\nQuery: {query}"
+    return query
 
 
 def embed_passages(found: list[dict], ddir: Path, workers: int = 4) -> tuple[np.ndarray, float]:
@@ -92,13 +96,18 @@ def best_per_page(scores: np.ndarray, page_of: np.ndarray, mask: np.ndarray, k: 
     return out
 
 
+PL_NOUNS_C = {"treść", "część", "sieć", "pamięć", "płeć", "nić", "kość", "maść", "kiść",
+              "pięść", "wieść", "cześć", "złość", "miłość", "radość", "ćwierć", "żółć", "rtęć"}
+
+
 def edge_word(token: str, word: str, lang: str) -> bool:
     """Can a phrase start or end on this word? Not a function word, not a Polish infinitive - a link
     text names a topic, not an action ("rozróżnić naturalne linki" was rejected by hand) - and not a
-    short lower-case word ("Zasięg vs"); acronyms and words with digits (AI, H1, n8n) are fine."""
+    short lower-case word ("Zasięg vs"); acronyms and words with digits (AI, H1, n8n) and Polish
+    nouns ending in -ość / PL_NOUNS_C ("widoczność", "jakość", "treść") are fine."""
     if not word or is_filler(word, lang):
         return False
-    if lang == "pl" and word.endswith("ć"):
+    if lang == "pl" and word.endswith("ć") and not (word.endswith("ość") or word in PL_NOUNS_C):
         return False
     return len(word) >= 3 or any(c.isdigit() for c in word) or token.strip(PUNCT).isupper()
 

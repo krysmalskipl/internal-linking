@@ -78,3 +78,17 @@ def test_run_time_is_kept_in_the_agent_file_and_through_report_rebuilds(site, tm
     data = json.loads(html.split('<script type="application/json" id="data">')[1].split("</script>")[0])
     assert data["run_at"] == run["run_at"] and data["built_at"] >= run["run_at"]
     assert data["stats"] == run["stats"]  # the Jev cost survives a rebuild
+
+
+def test_agent_thresholds_and_report_export_include_meaning_score_and_broken_links(tmp_path):
+    from internal_linking import report
+
+    cfg = {**load_config(), "score_min": 0.9, "meaning_score_min": 0.93}
+    t = agent.thresholds(cfg, 3)
+    assert "fan-out / semantic score ≥ 93%" in t
+    out = tmp_path / "report.html"
+    report.write_report(out, "example.pl", [], cfg, 3)
+    html = out.read_text(encoding="utf-8")
+    assert "## Broken links to repair" in html
+    assert "fan-out / semantic score ≥ ${S.msc}%" in html
+

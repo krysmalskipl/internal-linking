@@ -31,7 +31,8 @@ from ..common import data_root, now
 from ..config import DEFAULT_PATH, load_config, save_config
 
 STATIC = Path(__file__).parent
-KEYS = ["OPENROUTER_API_KEY", "TYPESAFE_API_KEY"]
+KEYS = ["OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "GEMINI_API_KEY"]
+MODELS = ["DECISION_MODEL", "DECISION_PROVIDER", "EMBEDDING_MODEL", "FANOUT_MODEL"]
 DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 FILE_NAME = re.compile(r"^[\w][\w.-]*$")
 UPLOAD_TYPES = {".csv", ".txt", ".md"}
@@ -59,11 +60,11 @@ OPTIONS = {
 }
 # config.json fields the settings page edits: name → (kind, min, max)
 CONFIG_FIELDS = {"score_min": ("float", 0, 1), "context_min": ("float", 0, 1), "anchor_min": ("float", 0, 1),
-                 "cannibalisation_max": ("float", 0, 1), "similarity_min": ("float", 0, 1),
+                 "value_min": ("float", 0, 1), "cannibalisation_max": ("float", 0, 1), "similarity_min": ("float", 0, 1),
                  "template_share": ("float", 0, 1), "max_links_per_page": ("int", 1, 50), "max_links_per_target": ("int", 0, 30),
                  "min_words": ("int", 0, 5000), "archive_patterns": ("regexes", 0, 0),
                  "fanout_answer_min": ("float", 0, 1), "fanout_merge_min": ("float", 0, 1), "semantic_min": ("float", 0, 1),
-                 "meaning_score_min": ("float", 0, 1)}
+                 "meaning_score_min": ("float", 0, 1), "orphan_boost": ("float", 0, 0.5), "anchor_pick_min": ("float", 0, 1)}
 MATCH_TYPES = {"exact", "partial", "fanout", "semantic"}
 
 
@@ -122,11 +123,11 @@ def key_status() -> dict:
     return out
 
 
-def write_keys(new: dict) -> None:
-    """Sets (or with "" clears) keys in .env, keeping every other line as it was."""
-    new = {k: str(v).strip() for k, v in new.items() if k in KEYS}
+def write_env_vars(new: dict, allowed: list[str], label: str = "value") -> None:
+    """Sets (or with "" clears) allowed keys in .env, keeping every other line as it was."""
+    new = {k: str(v).strip() for k, v in new.items() if k in allowed}
     if any(re.search(r"[\s\"'#]", v) for v in new.values()):
-        raise Problem("a key cannot contain spaces, quotes or #")
+        raise Problem(f"a {label} cannot contain spaces, quotes or #")
     lines = env_file().read_text(encoding="utf-8").splitlines() if env_file().exists() else []
     out, done = [], set()
     for line in lines:
@@ -140,8 +141,29 @@ def write_keys(new: dict) -> None:
     env_file().write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+def write_keys(new: dict) -> None:
+    write_env_vars(new, KEYS, "key")
+
+
+def model_status() -> dict:
+    in_file, out = read_env(), {}
+    for k in MODELS:
+        shell, file = os.environ.get(k, ""), in_file.get(k, "")
+        out[k] = {"value": shell or file, "from": "shell" if shell else (".env" if file else "")}
+    return out
+
+
+def write_models(new: dict) -> None:
+    if "DECISION_PROVIDER" in new:
+        p = str(new["DECISION_PROVIDER"] or "").strip().lower()
+        if p and p not in ("openrouter", "typesafe", "google"):
+            raise Problem("DECISION_PROVIDER: openrouter, typesafe, google, or empty")
+    write_env_vars(new, MODELS, "model setting")
+
+
 def settings(config: str | None) -> dict:
-    return {"keys": key_status(), "config": load_config(config), "defaults": json.loads(DEFAULT_PATH.read_text(encoding="utf-8")),
+    return {"keys": key_status(), "models": model_status(), "config": load_config(config),
+            "defaults": json.loads(DEFAULT_PATH.read_text(encoding="utf-8")),
             "config_path": str(saved_to(config)), "env_path": str(env_file()), "data_dir": str(data_root().resolve()),
             "version": __version__}
 
@@ -384,6 +406,8 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
                 data = json.loads(self.body() or b"{}")
                 if "keys" in data:
                     write_keys(data["keys"])
+                if "models" in data:
+                    write_models(data["models"])
                 if "config" in data:
                     write_config(data["config"], config)
                 self.json(settings(config))

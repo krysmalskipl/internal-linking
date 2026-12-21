@@ -26,10 +26,10 @@ from .common import (Progress, append_jsonl, clean_title, data_dir, is_archive, 
 from .config import load_config
 from .crawl import BOILERPLATE_SHARE, crawl, strip_boilerplate, strip_excerpts
 from .jev import pairs
-from .jev.client import FatalApiError, JevError, jev_endpoint, jev_provider, jev_version
+from .jev.client import FatalApiError, JevError, cost_per_pair, jev_endpoint, jev_provider, jev_version
 from .report import write_report
 
-COST_PER_PAIR = 0.00007    # estimate for --dry-run (about 600 input tokens per pair)
+COST_PER_PAIR = 0.00008    # estimate for --dry-run (about 1,900 input tokens per pair)
 FIELDS = ["decision", "decision_reason", "lang", "source_url", "source_title", "placement", "anchor", "anchor_type",
           "target_url", "target_title", "in_menu", "score", "similarity", "jev_context", "jev_anchor", "jev_value",
           "jev_cannibalisation", "jev_verdict", "context", "passage_similarity", "subquery"]
@@ -165,10 +165,10 @@ def make_rows(site: dict, anchors: dict, keyword_of: dict | None = None) -> list
 
 
 def find_candidates(pages: list[dict], cfg: dict, sources_re: str | None = None, targets_re: str | None = None,
-                    sources_list: set[str] | None = None,
-                    targets_list: set[str] | None = None) -> tuple[list[dict], dict]:
+                    sources_list: set[str] | None = None, targets_list: set[str] | None = None,
+                    site: dict | None = None) -> tuple[list[dict], dict]:
     """Automatic mode: targets and phrases come from the pages' own titles, H1s and slugs."""
-    site = prepare(pages, cfg, sources_re, targets_re, sources_list, targets_list)
+    site = site if site is not None else prepare(pages, cfg, sources_re, targets_re, sources_list, targets_list)
     pages, titles, finder, sources = site["pages"], site["titles"], site["finder"], site["sources"]
 
     anchors = {}  # (source, target) -> (phrase, exact/partial, block index)
@@ -212,9 +212,10 @@ def find_candidates(pages: list[dict], cfg: dict, sources_re: str | None = None,
 
 
 def keyword_candidates(pages: list[dict], cfg: dict, keywords: list[dict], sources_re: str | None = None,
-                       sources_list: set[str] | None = None) -> tuple[list[dict], dict, list[dict]]:
+                       sources_list: set[str] | None = None,
+                       site: dict | None = None) -> tuple[list[dict], dict, list[dict]]:
     """Keyword mode: only the given phrases, each linked to its (given or auto-picked) target."""
-    site = prepare(pages, cfg, sources_re, sources_list=sources_list)
+    site = site if site is not None else prepare(pages, cfg, sources_re, sources_list=sources_list)
     pages, titles, finder, sources = site["pages"], site["titles"], site["finder"], site["sources"]
     resolved, warnings = kw.resolve(keywords, pages, titles, skip=site["archives"])
     for w in warnings:
@@ -260,7 +261,7 @@ def keyword_summary(resolved: list[dict], rows: list[dict], pages: list[dict]) -
 
 
 def judge(rows: list[dict], ddir: Path, workers: int) -> float:
-    """Judges every pair with its own Jev call, cached in jev_pairs.jsonl."""
+    """Judges every pair with its own decision call, cached in jev_pairs.jsonl."""
     cache_path = ddir / "jev_pairs.jsonl"
     cache = {r["key"]: r["response"] for r in read_jsonl(cache_path)}
     version = jev_version()
@@ -268,48 +269,72 @@ def judge(rows: list[dict], ddir: Path, workers: int) -> float:
     # a malformed answer cached by an older version is asked again
     todo = {k: (r["_state"], r["lang"]) for k, r in zip(keys, rows)
             if k not in cache or not pairs.well_formed(cache[k], r["lang"])}
-    cost, failed = 0.0, 0
+    cost, failed, refused_keys = 0.0, 0, set()
     if todo:
         jev_endpoint()  # fail fast with a clear message when no key is set
-        print(f"judging {len(todo)} pairs with Jev via {jev_provider()} ({len(rows) - len(todo)} cached)...")
+        print(f"judging {len(todo)} pairs with {version} via {jev_provider()} ({len(rows) - len(todo)} cached)...")
     progress = Progress("judged", len(todo), "pairs")
     with closing(parallel(lambda k: pairs.judge(*todo[k]), list(todo), workers)) as answers:
         for k, resp, err in answers:
+            if err is None and pairs.is_refusal(resp):
+                refused_keys.add(k)
+                print("  ! Decision model refused pair (safety filter)")
+                progress.step()
+                continue
             if err is None and not pairs.well_formed(resp, todo[k][1]):
                 err = JevError(f"unexpected answer format: {json.dumps(resp)[:200]}")
             if isinstance(err, JevError) and err.fatal:
-                raise FatalApiError(f"Jev: {err}\nstopped before sending the remaining pairs; "
+                raise FatalApiError(f"Decision API: {err}\nstopped before sending the remaining pairs; "
                                     f"{progress.done} answers are cached and will not be paid for again")
             if err is not None:
                 if not isinstance(err, JevError):
                     raise err
                 failed += 1
-                print(f"  ! Jev: {str(err)[:200]}")
+                print(f"  ! Decision API: {str(err)[:200]}")
                 continue
             append_jsonl(cache_path, {"key": k, "response": resp})
             cache[k] = resp
             cost += resp.get("usage", {}).get("cost", 0) or 0
             progress.step()
     if todo and failed > 0.2 * len(todo):
-        raise RuntimeError(f"Jev failed on {failed} of {len(todo)} pairs - stopping this domain")
+        raise RuntimeError(f"Decision API failed on {failed} of {len(todo)} pairs - stopping this domain")
     for r, k in zip(rows, keys):
-        if k in cache and pairs.well_formed(cache[k], r["lang"]):  # a bad answer asked again without luck stays unjudged
+        if k in refused_keys:
+            r["decision_reason"] = "refused"
+        elif k in cache and pairs.well_formed(cache[k], r["lang"]):  # a bad answer asked again without luck stays unjudged
             r.update(pairs.summarize(cache[k], r["lang"]))
-    print(f"Jev: {len(todo) - failed} new pairs, {len(rows) - len(todo)} cached, cost {jev_cost(cost, 4)}")
+    refused_note = f", {len(refused_keys)} refused" if refused_keys else ""
+    print(f"{version}: {len(todo) - failed - len(refused_keys)} new pairs, {len(rows) - len(todo)} cached{refused_note}, "
+          f"cost {jev_cost(cost, 4)}")
     return cost
 
 
 def jev_cost(cost: float, digits: int = 3) -> str:
-    """TypeSafe's own API may not report a cost per call - then it is on the TypeSafe bill."""
-    return "billed by TypeSafe" if not cost and jev_provider() == "TypeSafe" else f"${cost:.{digits}f}"
+    """Direct TypeSafe / Google APIs may not report a cost per call."""
+    if not cost and jev_provider() == "TypeSafe":
+        return "billed by TypeSafe"
+    if not cost and jev_provider() == "Google":
+        return "free tier / billed by Google"
+    return f"${cost:.{digits}f}"
 
 
-def select(rows: list[dict], cfg: dict, max_links: int) -> None:
+def select(rows: list[dict], cfg: dict, max_links: int, inbound: Counter | None = None) -> None:
     """Sets decision (accept/reject) and decision_reason on every pair."""
     for r in rows:
-        r["decision_reason"] = pairs.reject_reason(r, cfg) if "score" in r else "not_judged"
-    passing = sorted((r for r in rows if not r["decision_reason"]),
-                     key=lambda r: (-r["score"], -r["jev_context"], -(r.get("similarity") or 0)))
+        if "score" in r:
+            r["decision_reason"] = pairs.reject_reason(r, cfg)
+        elif r.get("decision_reason") != "refused":
+            r["decision_reason"] = "not_judged"
+    orphan_boost = cfg.get("orphan_boost") or 0
+
+    def sort_key(r: dict) -> tuple:
+        boost = 0.0
+        if orphan_boost and inbound is not None:
+            n_in = inbound.get(norm_url(r["target_url"]), 0)
+            boost = orphan_boost if n_in == 0 else (orphan_boost / 2 if n_in <= 2 else 0.0)
+        return (-(r["score"] + boost), -r["jev_context"], -r.get("jev_value", 0), -(r.get("similarity") or 0))
+
+    passing = sorted((r for r in rows if not r["decision_reason"]), key=sort_key)
     # one phrase in the text carries one link; then the per-page limit and the per-target limit - a page
     # named in many texts (a guide to a tool every post mentions) gets its best links, not one from each;
     # keyword mode has none: the phrases and targets are the user's own list
@@ -354,16 +379,18 @@ def process(domain: str, args, cfg: dict) -> dict:
             print(f"  ! {name}: {len(missing)} URL(s) not in the crawl (not in the sitemap?): "
                   + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
     if args.keywords:
+        site = prepare(pages, cfg, args.sources, sources_list=sources_list)
         rows, info, resolved = keyword_candidates(pages, cfg, kw.load_keywords(args.keywords), args.sources,
-                                                  sources_list)
+                                                  sources_list, site=site)
     else:
-        rows, info = find_candidates(pages, cfg, args.sources, args.targets, sources_list, targets_list)
+        site = prepare(pages, cfg, args.sources, args.targets, sources_list, targets_list)
+        rows, info = find_candidates(pages, cfg, args.sources, args.targets, sources_list, targets_list, site=site)
     print(f"pages: {len(pages)}, " + ", ".join(f"{k}: {v}" for k, v in info.items())
           + f", pairs with a phrase: {len(rows)}")
     by_meaning = getattr(args, "fanout", False) or getattr(args, "semantic", False)
     broken_links = []
     if not args.dry_run and not getattr(args, "no_link_check", False):
-        broken_links = broken.find(prepare(pages, cfg), ddir, args.delay)
+        broken_links = broken.find(site, ddir, args.delay)
     # a broken link meant for a page is repaired, not doubled by a new link to it
     repair = {(b["source_url"], b["suggested_url"]) for b in broken_links if b["suggested_url"]}
     if repair:
@@ -376,7 +403,7 @@ def process(domain: str, args, cfg: dict) -> dict:
         cache = {r["key"] for r in read_jsonl(ddir / "jev_pairs.jsonl")}
         version = jev_version()
         new = sum(pairs.cache_key(r["_state"], r["lang"], version) not in cache for r in rows)
-        print(f"to judge with Jev: {new} (the rest is cached), estimated cost ${new * COST_PER_PAIR:.3f}")
+        print(f"to judge with {version}: {new} (the rest is cached), estimated cost ${new * cost_per_pair(version):.3f}")
         if not args.no_embeddings:
             print(f"pages to embed: {embeddings.count_new(pages, ddir)} (the rest is cached)")
         extra = fanout.dry_run(pages, cfg, args, ddir, domain) if by_meaning else {}
@@ -398,11 +425,12 @@ def process(domain: str, args, cfg: dict) -> dict:
     fan, fan_cost = None, 0.0
     if by_meaning:
         extra, fan, fan_cost = fanout.run(pages, cfg, args, ddir, domain,
-                                          {(r["source_url"], r["target_url"]) for r in rows} | repair)
+                                          {(r["source_url"], r["target_url"]) for r in rows} | repair,
+                                          site=site)
         rows += extra
     embeddings.add_similarity(rows, vectors)
     cost = judge(rows, ddir, args.workers) if rows else 0.0
-    select(rows, cfg, args.max_links or cfg["max_links_per_page"])
+    select(rows, cfg, args.max_links or cfg["max_links_per_page"], inbound=fanout.inbound_counts(pages))
     accepted = [r for r in rows if r["decision"] == "accept"]
     rejected = [r for r in rows if r["decision"] == "reject"]
 
@@ -430,9 +458,9 @@ def process(domain: str, args, cfg: dict) -> dict:
     if by_meaning:
         stats["Fan-out cost"] = f"${fan_cost:.3f}"
     # when the run was made and what it cost - `report`, `embed` and `verify` rebuild the report with it
-    (ddir / "run.json").write_text(json.dumps({"run_at": run_at, "version": agent.__version__, "stats": stats,
-                                               "pages": len(pages), "links": len(accepted), "broken": len(broken_links)},
-                                              indent=2) + "\n", encoding="utf-8")
+    (ddir / "run.json").write_text(json.dumps({"run_at": run_at, "version": agent.__version__, "model": jev_version(),
+                                               "stats": stats, "pages": len(pages), "links": len(accepted),
+                                               "broken": len(broken_links)}, indent=2) + "\n", encoding="utf-8")
     write_report(ddir / "report.html", domain, rows, cfg, max_links, stats, pages=pages, vectors=vectors)
     print(f"links to insert: {len(accepted)} on {pages_with} pages "
           f"(rejected: {dict(Counter(r['decision_reason'] for r in rejected))})")
