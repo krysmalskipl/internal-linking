@@ -543,14 +543,14 @@ def add_parser(sub) -> None:
     p.add_argument("--sources-file", help="file with the URLs (or paths) that get links, one per line")
     p.add_argument("--targets-file", help="file with the URLs (or paths) links may point to, one per line")
     p.add_argument("--no-crawl", action="store_true", help="reuse the saved pages.jsonl")
-    p.add_argument("--dry-run", action="store_true", help="count pairs and estimate cost without calling Jev")
+    p.add_argument("--dry-run", action="store_true", help="count pairs and estimate cost without calling the decision model")
     p.add_argument("--no-embeddings", action="store_true",
                    help="skip page embeddings (no similarity, no topic map in the graph)")
     p.add_argument("--sitemap", help="sitemap URL (single domain only)")
     p.add_argument("--delay", type=float, default=0.5, help="seconds between page downloads")
     p.add_argument("--no-link-check", action="store_true",
                    help="do not check links in the content to pages outside the crawl (broken links)")
-    p.add_argument("--workers", type=int, default=12, help="parallel Jev calls (lower it on 429 errors)")
+    p.add_argument("--workers", type=int, default=12, help="parallel decision calls (lower it on 429 errors)")
     f = p.add_argument_group("fan-out and semantic phrases (see README, Fan-out)")
     f.add_argument("--fanout", action="store_true",
                    help="query fan-out: the sub-queries of hub pages, who answers them, links to the pages that do")

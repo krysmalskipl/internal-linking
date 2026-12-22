@@ -544,7 +544,7 @@ def dry_run(pages: list[dict], cfg: dict, args, ddir: Path, domain: str) -> dict
     per_call = cost_per_pair()
     print(f"passages to embed: {new_passages} of {len(found)} (estimated ${new_passages * COST_PER_PASSAGE:.3f}); "
           f"{jev_version()}: at most {jev_max} more calls - link text and judgement, 2 per pair, ${jev_max * per_call:.3f} at most")
-    return {"hubs to ask": calls, "passages to embed": new_passages, "Jev calls at most": jev_max}
+    return {"hubs to ask": calls, "passages to embed": new_passages, "Decision calls at most": jev_max}
 
 
 def write_results(ddir: Path, fan: dict, rows: list[dict]) -> dict:

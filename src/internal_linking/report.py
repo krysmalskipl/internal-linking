@@ -171,7 +171,7 @@ def rebuild(args) -> None:
 
 
 def add_parser(sub) -> None:
-    p = sub.add_parser("report", help="rebuild report.html from saved results (no crawl, no Jev calls)")
+    p = sub.add_parser("report", help="rebuild report.html from saved results (no crawl, no decision calls)")
     p.add_argument("--domain", action="append", required=True, help="domain (repeatable)")
     p.add_argument("--max-links", type=int, help="default links-per-page filter (default from config)")
     p.set_defaults(func=rebuild)
@@ -345,7 +345,7 @@ details.tbl table { margin-top:8px } details.tbl td { font-variant-numeric:tabul
 <aside>
   <h2>Filters</h2>
   <div class="f"><label>Overall score <span id="v-score"></span></label><input type="range" min="0" max="100" id="f-score">
-    <small>Jev's probability that the link is good</small></div>
+    <small>Decision model's probability that the link is good</small></div>
   <div class="f"><label>Context <span id="v-ctx"></span></label><input type="range" min="0" max="100" id="f-ctx">
     <small>the passage is about the target's topic</small></div>
   <div class="f"><label>Anchor quality <span id="v-anc"></span></label><input type="range" min="0" max="100" id="f-anc">

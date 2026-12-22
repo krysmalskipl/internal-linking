@@ -344,6 +344,6 @@ def anchor_well_formed(resp: dict, phrases: list[str]) -> bool:
 
 
 def add_parser(sub) -> None:
-    p = sub.add_parser("questions", help="print the questions sent to Jev for every pair")
+    p = sub.add_parser("questions", help="print the questions sent to the decision model for every pair")
     p.add_argument("--lang", choices=["pl", "en"], default="en")
     p.set_defaults(func=lambda args: print(json.dumps(questions(args.lang), ensure_ascii=False, indent=2)))

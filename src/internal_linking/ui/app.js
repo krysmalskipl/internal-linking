@@ -78,8 +78,8 @@ function render() {
   if (view === "settings") return renderSettings(main);
   if (!current) {
     main.innerHTML = `<div class="card"><h2>Start</h2><ol class="steps">
-      <li>Add your API keys in <a href="#/settings">Settings</a> (OpenRouter; TypeSafe optional).</li>
-      <li>Add a domain on the left and run it - the crawl, the phrases, Jev and the report.</li>
+      <li>Add your API keys in <a href="#/settings">Settings</a> (OpenRouter, Google AI Studio or TypeSafe).</li>
+      <li>Add a domain on the left and run it - the crawl, the phrases, the decision model and the report.</li>
       <li>Insert the links (by hand, or give <code>links-for-agent.md</code> to a coding agent), then verify them.</li></ol></div>`;
     return;
   }
@@ -150,7 +150,7 @@ function advanced(cmd, body) {
 function runTab(el, p) {
   const crawled = p.files.some(f => f.name === "pages.jsonl"), lists = inputs(p, [".txt", ".csv"]);
   el.innerHTML = `<div class="card"><h2>Run</h2>
-    <p class="muted small">Crawl the sitemap, find phrases, judge every pair with Jev and build the report. Settings and keys: <a href="#/settings">Settings</a>.</p>
+    <p class="muted small">Crawl the sitemap, find phrases, judge every pair with the decision model and build the report. Settings and keys: <a href="#/settings">Settings</a>.</p>
     <div class="grid">
       ${field("run", "sitemap", "Sitemap URL", "empty: found automatically (robots.txt, /sitemap.xml…)", 'type="url" placeholder="https://…/sitemap.xml"')}
     </div>
@@ -164,12 +164,12 @@ function runTab(el, p) {
     <h3>Options</h3><div class="grid">
       ${check("run", "no_crawl", "Reuse the downloaded pages", crawled ? "skip the crawl (faster; no check of the previous links)" : "no pages downloaded yet", !crawled)}
       ${check("run", "no_embeddings", "Skip embeddings", "no similarity, no topic map")}
-      ${check("run", "dry_run", "Dry run", "count pairs and estimate the cost, no Jev calls")}
+      ${check("run", "dry_run", "Dry run", "count pairs and estimate the cost, no decision calls")}
       ${check("run", "no_link_check", "Skip the broken-link check", "links in the content to pages outside the crawl are not requested")}
     </div>
     <h3>Fan-out and semantic phrases</h3>
     <p class="muted small">Links where the text answers a question instead of naming the page. Paid: one model call per hub
-      (about $0.001) and two Jev calls per link found. Try a dry run first.</p><div class="grid">
+      (about $0.001) and two decision calls per link found. Try a dry run first.</p><div class="grid">
       ${check("run", "fanout", "Query fan-out", "the sub-queries of hub pages, which page answers each, links to the ones without a link")}
       ${check("run", "semantic", "Semantic phrases", "link pages from paragraphs close in meaning, without their name in the text")}
       ${pick("run", "gsc", "Search Console queries (optional)", "uploaded .csv with page + query (+ clicks, impressions) - see README", inputs(p, [".csv"]), "none - sub-queries from the model only")}
@@ -180,7 +180,7 @@ function runTab(el, p) {
     <h3>Limits and speed</h3><div class="grid">
       ${field("run", "max_links", "New links per page", "default from the thresholds (3)", 'type="number" min="1" max="50" placeholder="3"')}
       ${field("run", "delay", "Seconds between downloads", "default 0.5", 'type="number" step="0.1" min="0" placeholder="0.5"')}
-      ${field("run", "workers", "Parallel Jev calls", "lower it on 429 errors (default 12)", 'type="number" min="1" max="64" placeholder="12"')}
+      ${field("run", "workers", "Parallel decision calls", "lower it on 429 errors (default 12)", 'type="number" min="1" max="64" placeholder="12"')}
     </div>`)}
     <div class="row"><button class="btn primary" data-start="run">Start run</button>
       <button class="btn" data-start="report" title="rebuild report.html from saved results - no crawl, no API calls">Rebuild report</button>
