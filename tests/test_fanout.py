@@ -410,3 +410,22 @@ def test_anchor_pick_min_filters_low_probability_anchor_picks(api, tmp_path, mon
                             tmp_path, "example.pl", set())
     assert rows == []
 
+
+def test_phrases_may_start_and_end_on_a_hyphenated_word():
+    """"e-mail" and "on-page" were read as "e" and "on" - too short, or a function word."""
+    text = "Skuteczny e-mail marketing wspiera pozycjonowanie e-commerce w małej firmie."
+    assert "e-mail marketing" in passages.phrase_candidates(text, "pl", "E-mail marketing dla firm")
+    assert "pozycjonowanie e-commerce" in passages.phrase_candidates(text, "pl", "Pozycjonowanie e-commerce")
+    found = passages.phrase_candidates("Good on-page optimisation comes with a 14-day trial here.", "en", "on-page optimisation 14-day trial")
+    assert "on-page optimisation" in found and "14-day trial" in found
+    # nothing in "to-do" or "i/lub" names a topic: no phrase ends on the first or crosses the second
+    assert passages.phrase_candidates("Nowy plan to-do i/lub lista", "pl", "plan lista") == ["Nowy plan"]
+
+
+def test_a_shared_e_is_not_a_shared_word():
+    text = "Prowadzimy sklepy e-commerce od lat, a do tego prosty e-mail marketing dla firm."
+    found = passages.phrase_candidates(text, "pl", "Newsletter i e-mail")
+    assert "e-mail marketing" in found and not any("e-commerce" in f for f in found)
+    # but the letters of an acronym are its name
+    found = passages.phrase_candidates("Google traktuje E-E-A-T jako fundament wiarygodności marki.", "pl", "Wytyczne E-E-A-T")
+    assert found and all("E-E-A-T" in f for f in found)

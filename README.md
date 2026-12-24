@@ -37,10 +37,12 @@ Example: [a report of a real run](examples/report-krysmalski.pl.html) - download
 
 Measured on one Polish SEO blog, 224 suggestions labelled by hand, 41 of them good:
 
-| Decision model | Good among the picked links | Good links it finds |
+| Decision model | Good among the rated picks | Good links it finds |
 |---|---|---|
 | Jev 1.13 (default) | 18 of 22 (82%) | 18 of 41 (44%) |
-| Gemini Decision 2 | 20 of 22 (91%) | 20 of 41 (49%) |
+| Gemini Decision 2 | 20 of 23 (87%) | 20 of 41 (49%) |
+
+Each model also picks 3 links with a phrase that nobody has rated yet; they are not counted.
 
 So **read the links before you insert them** - one or two in ten are wrong - and expect the tool to miss about half of the good ones: it prefers a few safe links to many doubtful ones. English pages and online stores were not measured.
 
