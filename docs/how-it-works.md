@@ -6,7 +6,7 @@
 2. **Phrases** (`anchors.py`) - searches paragraphs and list items (never headings) for phrases matching another page's title, H1 or slug, inflection-aware, with per-language lists of function words and title fillers:
    - `exact` - the phrase covers the target's full name,
    - `partial` - at least two words of the target's name, including a distinctive one,
-   - existing link text and code are never used; no single words or generic fillers,
+   - existing link text and code are never used; no single words or generic fillers - except an acronym spelled letter by letter (E-E-A-T) that only one page has in its title or H1: it names that page,
    - a hyphenated word counts by the part that means something ("e-mail" = "mail"), and a few two-letter words are topics (AI, UX).
 3. **Rules** (`pipeline.py`) - no targets the page already links to (template links - menu, footer, sidebars, counted per language version - don't count), no target whose title or H1 is shared by several pages (e.g. the brand name as H1), same language only, no phrases repeated like a template (e.g. an author byline), a phrase that is the exact name of another page is reserved for that page; listings are never sources, and tag, author and date archives never targets (`archive_patterns` in `config.json`).
 4. **Embeddings** (`embeddings.py`) - one vector per page, cached; the similarity of the two pages goes on every pair ([details](embeddings.md)).

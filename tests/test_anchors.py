@@ -148,3 +148,33 @@ def test_ai_on_a_site_about_ai_does_not_make_a_generic_phrase_a_link(site):
     assert finder.find("Coraz częściej odpowiedzi AI są błędne.", "Blog", target["title"], target["h1"], target["url"]) is None
     assert finder.find("Sprawdź szkolenia AI w firmie.", "Blog", "Szkolenia AI", "Szkolenia AI", "https://example.pl/ai2/") \
         == ("szkolenia AI", "exact")  # the whole name is still a link text
+
+
+EEAT = "Wytyczne E-E-A-T: jak budować autorytet"
+
+
+def test_an_acronym_spelled_letter_by_letter_is_one_word(site):
+    assert content_words("Kryteria E-E-A-T") == content_words("Kryteria EEAT") == ["kryteria", "eeat"]
+    assert content_words("Kryteria E\u2011E\u2011A\u2011T") == ["kryteria", "eeat"]  # typographic hyphens too
+    assert content_words("Testy A-B, 2-3 kroki, e-mail, krok-po-kroku") == ["testy", "kroki", "mail"]  # as before
+
+
+def test_an_acronym_only_one_page_is_named_after_is_a_link_text_alone(site):
+    assert find(site, "Google ocenia sygnały E-E-A-T (doświadczenie).", EEAT) == ("E-E-A-T", "exact")
+    assert find(site, "Kto spełnia wymogi EEAT, zyskuje.", EEAT) == ("EEAT", "exact")
+    assert find(site, "Autorytet buduje się latami.", EEAT) is None                      # its other words still need company
+    assert find(site, "Zimowych opon nie wymieniamy.", "Zimowych porad kilka") is None   # and so does an ordinary word
+
+
+def test_an_acronym_in_the_names_of_two_pages_names_neither(site):
+    second = page("https://example.pl/audyt-eeat/", "Audyt E-E-A-T", "Opis audytu.")
+    assert find(site + [second], "Google ocenia sygnały E-E-A-T.", EEAT) is None
+    assert find(site + [second], "Zamów audyt E-E-A-T już dziś.", "Audyt E-E-A-T") == ("audyt E-E-A-T", "exact")
+    # a tag page is never a target, so it takes nothing away
+    finder = AnchorFinder(site + [second, page("https://example.pl/cel/", EEAT, "Opis.")], archives={len(site)})
+    assert finder.find("Google ocenia sygnały E-E-A-T.", "Blog", EEAT, EEAT, "https://example.pl/cel/") == ("E-E-A-T", "exact")
+
+
+def test_a_page_about_the_acronym_does_not_give_the_link_away(site):
+    finder = AnchorFinder(site + [page("https://example.pl/cel/", EEAT, "Opis.")])
+    assert finder.find("Sygnały E-E-A-T w praktyce.", "E-E-A-T dla sklepów", EEAT, EEAT, "https://example.pl/cel/") is None

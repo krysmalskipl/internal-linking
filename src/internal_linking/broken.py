@@ -109,7 +109,7 @@ def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
 
 
 def name_words(text: str, lang: str) -> list[str]:
-    return content_words(text.replace("-", " ").replace("/", " "), lang)
+    return content_words(text, lang)
 
 
 def suggest(link_text: str, href: str, pages: list[dict], titles: list[str], lang: str,

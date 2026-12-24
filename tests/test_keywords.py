@@ -41,3 +41,15 @@ def test_one_word_keyword_is_allowed_in_keyword_mode():
     rows, _, _ = keyword_candidates(pages, load_config(),
                                     [{"keyword": "klimatyzacja", "target_url": "", "match": "exact"}])
     assert [(r["source_url"], r["anchor"]) for r in rows] == [("https://example.pl/", "klimatyzację")]
+
+
+def test_a_keyword_with_an_acronym_still_needs_two_of_its_words():
+    filler = " ".join(["Serwis realizuje zlecenia na terenie miasta."] * 25)
+    pages = [page("https://example.pl/a/", "Start", "Google ocenia sygnały E-E-A-T marki. " + filler),
+             page("https://example.pl/b/", "Oferta", "Zamów audyt E-E-A-T u nas. " + filler),
+             page("https://example.pl/cel/", "Audyt E-E-A-T", filler)]
+    def anchors(keyword):
+        rows, _, _ = keyword_candidates(pages, load_config(), [{"keyword": keyword, "target_url": pages[2]["url"], "match": "partial"}])
+        return [r["anchor"] for r in rows]
+    assert anchors("audyt e-e-a-t") == ["audyt E-E-A-T"]
+    assert anchors("e-e-a-t") == ["E-E-A-T", "E-E-A-T"]  # a one-word keyword is the user's choice
