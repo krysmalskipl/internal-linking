@@ -17,7 +17,8 @@ from pathlib import Path
 import numpy as np
 
 from . import embeddings
-from .anchors import CLOSERS, CONJUNCTIONS, MAX_GAP, OPENERS, PUNCT, SENTENCE_END, fold, is_filler, same_word, words
+from .anchors import (CLOSERS, CONJUNCTIONS, MAX_GAP, OPENERS, PUNCT, SENTENCE_END, fold, is_filler, other_parts,
+                      same_word, words)
 from .crawl import LINK_MARK
 from .jev import pairs
 
@@ -112,15 +113,32 @@ def edge_word(token: str, word: str, lang: str) -> bool:
     return len(word) >= 3 or any(c.isdigit() for c in word) or token.strip(PUNCT).isupper()
 
 
+def main_word(token: str, lang: str) -> str:
+    """The word a token counts as: its first part, or the part that can name a topic when the first
+    one cannot ("e-mail" → mail, "on-page" → page)."""
+    parts = words(token)
+    return next((w for w in (*parts[:1], *other_parts(parts)) if edge_word(token, w, lang)), (parts or [""])[0])
+
+
+def telling_words(text: str, lang: str) -> list[str]:
+    """Folded words that can show two texts share a topic: no function words, and not the "e" of
+    "e-mail", which "e-commerce" has too. An acronym spelled with hyphens (E-E-A-T) keeps its letters."""
+    out = []
+    for token in text.split():
+        parts = words(token)
+        out += [fold(w) for w in [w for w in parts if len(w) > 1] or parts if not is_filler(w, lang)]
+    return out
+
+
 def phrase_candidates(text: str, lang: str, hint: str) -> list[str]:
     """Phrases of 2-6 words in a passage that could carry a link: they start and end on a word that
     can name a topic (edge_word), never run into a bracket, a quote, an existing link or past a
     sentence end, never span a conjunction ("ChatGPT or Gemini" names two things). Ranked by words
     shared with the hint (the sub-query and the target's name, in any inflected form), at most
     MAX_PHRASES; when some phrase shares a word, only those."""
-    hint_words = [fold(w) for w in words(hint) if not is_filler(w, lang)]
+    hint_words = telling_words(hint, lang)
     tokens = text.split()
-    norm = [(words(t) or [""])[0] for t in tokens]
+    norm = [main_word(t, lang) for t in tokens]
     found: dict[str, tuple] = {}
     for i in range(len(tokens)):
         if tokens[i] == LINK_MARK or not edge_word(tokens[i], norm[i], lang):
@@ -139,7 +157,7 @@ def phrase_candidates(text: str, lang: str, hint: str) -> list[str]:
                 phrase = " ".join(tokens[i:j + 1]).strip(PUNCT)
                 ws = words(phrase)
                 if PHRASE_WORDS[0] <= len(ws):
-                    hits = sum(any(same_word(fold(x), h) for h in hint_words) for x in ws if not is_filler(x, lang))
+                    hits = sum(any(same_word(x, h) for h in hint_words) for x in telling_words(phrase, lang))
                     found.setdefault(phrase.lower(), (-hits, len(ws), i, phrase))
             if tokens[j].endswith(SENTENCE_END + (",",)) or tokens[j].rstrip(".,;:!?…").endswith(CLOSERS):
                 break

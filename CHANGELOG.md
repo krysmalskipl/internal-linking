@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-- **Default thresholds follow the decision model.** Gemini Decision 2 scores more carefully than Jev, so Jev's 0.90 threw away half of its good links. With Gemini a run now uses `score_min` 0.75 and `context_min` 0.70: 20 good links of 22 on the hand-labelled blog instead of 10 of 11. Values in your own `config.json` still win. `run` prints the thresholds it uses, *Settings* shows the defaults of the chosen model, `report` uses those of the model that gave the scores, and `evaluate` may go down to that model's default score (`--score-floor` still sets it by hand).
+- **Default thresholds follow the decision model.** Gemini Decision 2 scores more carefully than Jev, so Jev's 0.90 threw away half of its good links. With Gemini a run now uses `score_min` 0.75 and `context_min` 0.70: 20 good links of 23 rated ones on the hand-labelled blog instead of 10 of 11. Values in your own `config.json` still win. `run` prints the thresholds it uses, *Settings* shows the defaults of the chosen model, `report` uses those of the model that gave the scores, and `evaluate` may go down to that model's default score (`--score-floor` still sets it by hand).
 - **The report shows exactly the links of `links.csv`.** It ignored the link value and `orphan_boost` when choosing between equal scores, rounded thresholds to whole percent, and could open with sliders saved under older thresholds. A test now runs the report's own code next to the Python rules.
 - **The same data gives the same links.** Removing post excerpts depended on the order of a Python set, so on some sites a second run picked slightly different links and paid for 21-33 pairs again.
 - **Overlapping phrases carry one link.** "Google Search Console" and "Search Console" in the same sentence are no longer both proposed. `recommendations.csv` has a new last column, `position`, for this.
 - **Broken links are checked at the address as written** - with `www`, the query and without an added trailing slash, which some servers answer with a 404. An article about 404 errors is no longer taken for a missing page. Pages saved by an older version get the address form of their site; crawl again for the exact ones.
 - **Hyphenated words and two-letter topics are found:** "e-mail marketing", "pozycjonowanie e-commerce", "on-page", "AI", "UX". On a site that writes about AI all the time, "AI" alone does not turn a generic phrase into a link. Expect some new pairs to be judged on the next run (about 35 of 1,180 on krysmalski.pl, half a cent).
+- **Fan-out and semantic links can start and end on a hyphenated word** ("e-mail marketing", "On-Page SEO", "12-yard skip"), and "e-commerce" no longer counts as sharing a word with "e-mail" because of the "e".
+- **Benchmark:** every pair now has an answer from every model, the 13 new ones included.
 - **Docs:** a short README with a one-command start (`uvx`); the details moved to `docs/`.
 
 ## 0.7.0 - 2026-12-21

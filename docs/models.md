@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-*prec* - the share of picked links that are good; *rec* - the share of all good links that get picked.
+*prec* - the share of picked links that are good; *rec* - the share of all good links that get picked. The table shows the test of 2026-12-21; the current code finds more phrases, and with it Gemini has 20 good links of 23 rated ones (`87.0%` / `48.8%`), Jev the same as below.
 
 All three models below were evaluated side-by-side on 2026-12-21 via OpenRouter Decisions API v1 (`/api/v1/decisions`) on `tests/benchmark/krysmalski.pl` (48 Polish pages; **Track A**: 230 phrase-matched pairs, 224 labelled / 41 good; **Track B**: 55 fan-out/semantic candidates, 29 labelled / 4 good; 0 refusals and 0 errors):
 
