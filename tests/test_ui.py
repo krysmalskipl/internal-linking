@@ -203,3 +203,14 @@ def test_gemini_key_and_model_settings_are_saved_and_validated(ui, monkeypatch):
     assert ui.request("POST", "/api/settings", {"models": {"DECISION_MODEL": "bad model"}})[0] == 400
     assert ui.request("POST", "/api/settings", {"config": {"orphan_boost": "0.02", "value_min": "0.5"}})[0] == 200
 
+
+def test_the_settings_page_shows_and_saves_against_the_models_own_defaults(ui, monkeypatch):
+    for k in server.MODELS:
+        monkeypatch.delenv(k, raising=False)
+    s = ui.request("GET", "/api/settings")[1]
+    assert s["decision_model"] == "jev-1.13" and s["defaults"]["score_min"] == s["config"]["score_min"] == 0.9
+    s = ui.request("POST", "/api/settings", {"models": {"DECISION_MODEL": "google/gemini-decision-2", "DECISION_PROVIDER": "openrouter"}})[1]
+    assert s["decision_model"] == "gemini-decision-2" and s["defaults"]["score_min"] == s["config"]["score_min"] == 0.75
+    assert s["models"]["DECISION_MODEL"]["from"] == ".env" and "models" not in s["config"]   # .env was not copied into the panel
+    ui.request("POST", "/api/settings", {"config": {"score_min": 0.9, "context_min": 0.7}})
+    assert json.loads((ui.root / "config.json").read_text(encoding="utf-8")) == {"score_min": 0.9}

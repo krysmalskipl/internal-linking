@@ -28,7 +28,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import __version__, verify
 from ..common import data_root, now
-from ..config import DEFAULT_PATH, load_config, save_config
+from ..config import default_config, load_config, save_config
+from ..jev.client import jev_version
 
 STATIC = Path(__file__).parent
 KEYS = ["OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "GEMINI_API_KEY"]
@@ -161,9 +162,16 @@ def write_models(new: dict) -> None:
     write_env_vars(new, MODELS, "model setting")
 
 
+def current_model() -> str:
+    """The decision model a run started now would use - read without copying .env into this process."""
+    in_file = read_env()
+    return jev_version(lambda name: os.environ.get(name, in_file.get(name, "")).strip())
+
+
 def settings(config: str | None) -> dict:
-    return {"keys": key_status(), "models": model_status(), "config": load_config(config),
-            "defaults": json.loads(DEFAULT_PATH.read_text(encoding="utf-8")),
+    model = current_model()
+    return {"keys": key_status(), "models": model_status(), "config": load_config(config, model),
+            "defaults": default_config(model), "decision_model": model,
             "config_path": str(saved_to(config)), "env_path": str(env_file()), "data_dir": str(data_root().resolve()),
             "version": __version__}
 
@@ -175,7 +183,7 @@ def saved_to(config: str | None) -> Path:
 
 def write_config(values: dict, config: str | None) -> None:
     """Checks the values and saves only what differs from the built-in defaults."""
-    defaults, cfg = json.loads(DEFAULT_PATH.read_text(encoding="utf-8")), load_config(config)
+    defaults, cfg = default_config(current_model()), load_config(config, current_model())
     for name, value in values.items():
         if name not in CONFIG_FIELDS:
             raise Problem(f"unknown setting: {name}")

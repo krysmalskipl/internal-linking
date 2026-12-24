@@ -118,3 +118,43 @@ def test_sources_can_be_limited_by_regex_or_url_list(site, tmp_path):
     assert allowed == {"example.pl/geometria/", "example.pl/"}
     rows, _ = find_candidates(site, load_config(), sources_list=allowed)
     assert {r["source_url"] for r in rows} <= {"https://example.pl/", "https://example.pl/geometria/"}
+
+
+def test_two_phrases_that_overlap_in_the_text_carry_one_link():
+    rows = [
+        {**row("/a", "Google Search Console", "/gsc", 0.97), "position": "4:10:31"},
+        {**row("/a", "Search Console", "/konsola", 0.95), "position": "4:17:31"},          # inside the first
+        {**row("/a", "Console i Analytics", "/analytics", 0.94), "position": "4:24:43"},   # shares its last word
+        {**row("/a", "raport skuteczności", "/raport", 0.93), "position": "4:31:50"},      # right after it
+        {**row("/a", "Search Console API", "/api", 0.92), "position": "7:17:35"},          # another paragraph
+    ]
+    select(rows, CFG, max_links=5)
+    by = {r["target_url"]: r["decision_reason"] for r in rows}
+    assert by == {"/gsc": "", "/konsola": "duplicate_phrase", "/analytics": "duplicate_phrase", "/raport": "", "/api": ""}
+
+
+def test_candidates_know_where_their_phrase_stands(site):
+    rows, _ = find_candidates(site, load_config())
+    r = next(r for r in rows if r["anchor"] == "wymianie opon zimowych")
+    block, start, end = map(int, r["position"].split(":"))
+    source = next(p for p in site if p["url"] == r["source_url"])
+    assert source["blocks"][block]["text"][start:end] == r["anchor"]
+
+
+def test_equal_scores_are_settled_by_address_not_by_the_order_of_rows():
+    rows = [row("/a", f"fraza {n}", f"/cel-{n}", 0.95) for n in (3, 1, 2)]
+    for order in (rows, rows[::-1]):
+        select(order, CFG, max_links=1)
+        assert [r["target_url"] for r in order if r["decision"] == "accept"] == ["/cel-1"]
+
+
+def test_defaults_follow_the_decision_model(tmp_path):
+    jev, gemini = load_config(model="jev-1.13"), load_config(model="gemini-decision-2")
+    assert (jev["score_min"], jev["context_min"]) == (0.9, 0.5) and jev == load_config()
+    assert (gemini["score_min"], gemini["context_min"]) == (0.75, 0.7)
+    assert load_config(model="gemini-decision-2-20261215") == gemini             # a dated snapshot
+    assert "models" not in gemini
+    own = tmp_path / "config.json"
+    own.write_text('{"score_min": 0.85}', encoding="utf-8")                      # your own value wins
+    cfg = load_config(str(own), "gemini-decision-2")
+    assert (cfg["score_min"], cfg["context_min"]) == (0.85, 0.7)

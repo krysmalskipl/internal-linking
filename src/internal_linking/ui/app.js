@@ -172,7 +172,7 @@ function runTab(el, p) {
       (about $0.001) and two decision calls per link found. Try a dry run first.</p><div class="grid">
       ${check("run", "fanout", "Query fan-out", "the sub-queries of hub pages, which page answers each, links to the ones without a link")}
       ${check("run", "semantic", "Semantic phrases", "link pages from paragraphs close in meaning, without their name in the text")}
-      ${pick("run", "gsc", "Search Console queries (optional)", "uploaded .csv with page + query (+ clicks, impressions) - see README", inputs(p, [".csv"]), "none - sub-queries from the model only")}
+      ${pick("run", "gsc", "Search Console queries (optional)", "uploaded .csv with page + query (+ clicks, impressions) - see docs/fanout.md", inputs(p, [".csv"]), "none - sub-queries from the model only")}
       ${field("run", "fanout_pages", "Hub pages (regex on the path)", "empty: the best linked content pages", 'type="text" placeholder="^/blog/"')}
       ${pick("run", "fanout_pages_file", "…or a list of hub pages", "uploaded .txt/.csv, one URL or path per line", lists, "—")}
       ${field("run", "fanout_max", "Most hubs", "default 100", 'type="number" min="1" max="5000" placeholder="100"')}
@@ -409,7 +409,7 @@ async function renderSettings(el) {
         <input type="password" data-key="${esc(k)}" placeholder="${v.set ? "paste a new key to replace it" : "paste the key"}" autocomplete="off" style="margin-top:6px"></div>
       <div>${v.set && v.from !== "shell" ? `<button class="btn danger" data-clear-key="${esc(k)}">Remove</button>` : ""}</div></div>`).join("")}
     <div class="row"><button class="btn primary" id="save-keys">Save keys</button></div></div>
-    <div class="card"><h2>Models</h2><p class="muted small">Saved to <code>${esc(s.env_path)}</code>. Changing the decision model uses a separate answer cache and may need re-tuned thresholds.</p>
+    <div class="card"><h2>Models</h2><p class="muted small">Saved to <code>${esc(s.env_path)}</code>. Each decision model has its own answer cache and default thresholds.</p>
     <div class="grid">${Object.entries(s.models || {}).map(([k, v]) => {
       const [ph, help] = MODEL_HELP[k] || ["", ""];
       return `<div class="field"><label for="mdl-${esc(k)}" class="mono">${esc(k)}</label>
@@ -417,7 +417,7 @@ async function renderSettings(el) {
         <small>${esc(help)}${v.from === "shell" ? " · set in shell" : ""}</small></div>`;
     }).join("")}</div>
     <div class="row"><button class="btn primary" id="save-models">Save models</button></div></div>
-    <div class="card"><h2>Thresholds</h2><p class="muted small">Saved to <code>${esc(s.config_path)}</code> (only what differs from the defaults).
+    <div class="card"><h2>Thresholds</h2><p class="muted small">Saved to <code>${esc(s.config_path)}</code> (only what differs from the defaults for <code>${esc(s.decision_model)}</code>).
       <code>evaluate --write-config</code> sets them from your labels.</p>
     <div class="grid">${CONFIG.map(([k, label, help]) => `<div class="field"><label for="cfg-${k}">${label}</label>
       <input id="cfg-${k}" data-cfg="${k}" type="number" step="${/max_links|min_words/.test(k) ? 1 : 0.01}" value="${esc(s.config[k])}">

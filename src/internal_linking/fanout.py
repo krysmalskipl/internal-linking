@@ -132,7 +132,7 @@ def load_gsc(path: str, domain: str) -> dict[str, list[dict]]:
         if col[field] is None:
             raise RuntimeError(f"{path}: no {field} column - expected one named e.g. {examples}; the file has: "
                                f"{', '.join(rows[0])[:200]}. The plain Search Console export does not pair pages "
-                               f"with queries - see README, Fan-out")
+                               f"with queries - see docs/fanout.md")
     base = f"https://{domain.removeprefix('https://').removeprefix('http://').strip('/')}"
     totals: dict[tuple, dict] = {}
     for r in rows[1:]:
