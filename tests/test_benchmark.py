@@ -28,6 +28,18 @@ def test_suggestions_on_a_labelled_site(folder):
     assert result["pairs"] <= expected.get("max_pairs", result["pairs"]), result
 
 
+GEMINI = "compare/google__gemini-decision-2_pairs.jsonl"
+
+
+@pytest.mark.parametrize("folder", [f for f in FOLDERS if (f / f"{GEMINI}.gz").exists()], ids=lambda p: p.name)
+def test_gemini_with_its_own_defaults_on_a_labelled_site(folder):
+    """Its default thresholds find about twice as many good links as Jev's 0.9 would, as precisely."""
+    model = "gemini-decision-2"
+    own = bench.replay(folder, load_config(model=model), GEMINI, model)
+    with_jevs = bench.replay(folder, load_config(), GEMINI, model)
+    assert own["precision"] >= 0.9 and own["accepted_good"] >= 1.8 * with_jevs["accepted_good"], (own, with_jevs)
+
+
 @pytest.mark.parametrize("folder", [f for f in FOLDERS if (f / "meaning_candidates.jsonl.gz").exists()], ids=lambda p: p.name)
 def test_fanout_and_semantic_links_on_a_labelled_site(folder):
     """Fan-out and semantic pairs from a real run: every pair labelled good still reaches Jev with

@@ -33,6 +33,7 @@ COST_PER_PAIR = 0.00008    # estimate for --dry-run (about 1,900 input tokens pe
 FIELDS = ["decision", "decision_reason", "lang", "source_url", "source_title", "placement", "anchor", "anchor_type",
           "target_url", "target_title", "in_menu", "score", "similarity", "jev_context", "jev_anchor", "jev_value",
           "jev_cannibalisation", "jev_verdict", "context", "passage_similarity", "subquery"]
+POSITION = "position"      # recommendations.csv only: where the phrase stands (pairs.position), for the report
 
 
 def sitewide_links(pages: list[dict]) -> dict[str, set[str]]:
@@ -130,7 +131,7 @@ def prepare(pages: list[dict], cfg: dict, sources_re: str | None = None, targets
 def likely_targets(site: dict, keys: set[str], min_hits: int = 2) -> list[int]:
     """Targets with at least min_hits keywords (min. 1 when the name has one word) among the keys."""
     hits = Counter(j for k in keys for j in site["index"].get(k, ()))
-    return [j for j, n in hits.items() if n >= min(min_hits, len(site["vocab"][j]))]
+    return sorted(j for j, n in hits.items() if n >= min(min_hits, len(site["vocab"][j])))
 
 
 def drop_template_phrases(anchors: dict, cfg: dict, n_sources: int) -> int:
@@ -155,6 +156,7 @@ def make_rows(site: dict, anchors: dict, keyword_of: dict | None = None) -> list
             "target_url": pages[j]["url"], "target_title": titles[j],
             "anchor": phrase, "anchor_type": kind, "placement": pairs.PLACEMENT.get(blocks[b]["tag"], "other"),
             "context": pairs.context(blocks[b], phrase),
+            POSITION: pairs.position(blocks[b], b, phrase),
             "in_menu": int(norm_url(pages[j]["url"]) in site["sitewide"].get(lang, set())),
             "_state": pairs.build_state(pages[i], titles[i], blocks, b, pages[j], titles[j], phrase, lang),
         }
@@ -319,7 +321,8 @@ def jev_cost(cost: float, digits: int = 3) -> str:
 
 
 def select(rows: list[dict], cfg: dict, max_links: int, inbound: Counter | None = None) -> None:
-    """Sets decision (accept/reject) and decision_reason on every pair."""
+    """Sets decision (accept/reject) and decision_reason on every pair. The report applies the same
+    rules in the browser (evaluate() in report.py) - change both; tests/test_parity.py compares them."""
     for r in rows:
         if "score" in r:
             r["decision_reason"] = pairs.reject_reason(r, cfg)
@@ -332,17 +335,20 @@ def select(rows: list[dict], cfg: dict, max_links: int, inbound: Counter | None 
         if orphan_boost and inbound is not None:
             n_in = inbound.get(norm_url(r["target_url"]), 0)
             boost = orphan_boost if n_in == 0 else (orphan_boost / 2 if n_in <= 2 else 0.0)
-        return (-(r["score"] + boost), -r["jev_context"], -r.get("jev_value", 0), -(r.get("similarity") or 0))
+        return (-(r["score"] + boost), -r["jev_context"], -r.get("jev_value", 0), -(r.get("similarity") or 0),
+                r["source_url"], r["target_url"])  # the last two: equal scores never depend on the order of rows
 
     passing = sorted((r for r in rows if not r["decision_reason"]), key=sort_key)
-    # one phrase in the text carries one link; then the per-page limit and the per-target limit - a page
+    # one phrase in the text carries one link, and so do two phrases that overlap ("Google Search
+    # Console" and "Search Console" in the same sentence); then the per-page and per-target limits - a page
     # named in many texts (a guide to a tool every post mentions) gets its best links, not one from each;
     # keyword mode has none: the phrases and targets are the user's own list
-    used_phrases, per_page, per_target = set(), Counter(), Counter()
+    used_phrases, places, per_page, per_target = set(), {}, Counter(), Counter()
     target_max = cfg.get("max_links_per_target") or 0
     for r in passing:
         key = (r["source_url"], r["anchor"].lower())
-        if key in used_phrases:
+        taken = places.setdefault(r["source_url"], [])
+        if key in used_phrases or any(pairs.same_place(r.get(POSITION, ""), p) for p in taken):
             r["decision_reason"] = "duplicate_phrase"
         elif per_page[r["source_url"]] >= max_links:
             r["decision_reason"] = "limit"
@@ -350,6 +356,7 @@ def select(rows: list[dict], cfg: dict, max_links: int, inbound: Counter | None 
             r["decision_reason"] = "target_limit"
         else:
             used_phrases.add(key)
+            taken.append(r.get(POSITION, ""))
             per_page[r["source_url"]] += 1
             per_target[r["target_url"]] += 1
     for r in rows:
@@ -442,7 +449,7 @@ def process(domain: str, args, cfg: dict) -> dict:
     if fan and fan["items"]:
         fanout.write_results(ddir, fan, rows)
     fields = FIELDS + (["keyword"] if resolved is not None else [])
-    write_csv(ddir / "recommendations.csv", rows, fields)
+    write_csv(ddir / "recommendations.csv", rows, fields + [POSITION])
     write_csv(ddir / "links.csv", accepted, fields[2:])
     max_links = args.max_links or cfg["max_links_per_page"]
     (ddir / "links-for-agent.md").write_text(agent.agent_markdown(domain, accepted, agent.thresholds(cfg, max_links),
@@ -513,7 +520,8 @@ def run(args) -> None:
     if getattr(args, "fanout", False) and args.keywords:
         raise RuntimeError("--fanout works in automatic mode - drop --keywords")
 
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, jev_version())
+    print(f"{jev_version()} · {agent.thresholds(cfg, args.max_links or cfg['max_links_per_page'])}")
     summary = []
     for d in dict.fromkeys(domains):
         try:
@@ -551,7 +559,7 @@ def add_parser(sub) -> None:
     p.add_argument("--no-link-check", action="store_true",
                    help="do not check links in the content to pages outside the crawl (broken links)")
     p.add_argument("--workers", type=int, default=12, help="parallel decision calls (lower it on 429 errors)")
-    f = p.add_argument_group("fan-out and semantic phrases (see README, Fan-out)")
+    f = p.add_argument_group("fan-out and semantic phrases (see docs/fanout.md)")
     f.add_argument("--fanout", action="store_true",
                    help="query fan-out: the sub-queries of hub pages, who answers them, links to the pages that do")
     f.add_argument("--semantic", action="store_true",

@@ -89,6 +89,8 @@ To przypomnienie, że nawet deterministycznie wyglądające API modeli decyzyjny
 
 ## Progi decyzyjne: domyślne (Jev 1.13) vs skalibrowane
 
+> **Od następnej wersji** Gemini Decision 2 ma progi `score_min: 0.75` i `context_min: 0.70` wbudowane - nie trzeba ich wpisywać do `config.json`. Tabela 1 pokazuje wynik na progach Jev, z dnia testu.
+
 ### 1. Na domyślnych progach `config.json` (`score_min=0.90, context_min=0.5, anchor_min=0.5, cannibalisation_max=0.7`)
 
 Wyniki po `pipeline.select()` (limit 3 linki/stronę, 5 linków/cel, brak duplikatów frazy):
@@ -191,7 +193,7 @@ OPENROUTER_API_KEY=sk-or-...
 DECISION_MODEL=google/gemini-decision-2
 ```
 
-`config.json` (zbalansowany preset `90.9%` precyzji / `48.8%` recall — albo samo `"score_min": 0.80` dla `90.0%` / `43.9%`):
+Progi `0.75` / `0.70` są wbudowane, więc plik jest potrzebny tylko dla innych wartości. `config.json` (zbalansowany preset `90.9%` precyzji / `48.8%` recall — albo samo `"score_min": 0.80` dla `90.0%` / `43.9%`):
 ```json
 {
   "score_min": 0.75,

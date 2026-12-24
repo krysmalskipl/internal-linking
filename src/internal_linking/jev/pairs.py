@@ -143,6 +143,21 @@ def context(block: dict, phrase: str) -> str:
     return ("…" if start else "") + raw[start:end] + ("…" if end < len(raw) else "")
 
 
+def position(block: dict, b: int, phrase: str) -> str:
+    """Where the phrase stands on its page: "block:first character:end" in the block's free text
+    (existing links cut out). Two phrases whose places overlap cannot both become links."""
+    i = block["text"].lower().find(phrase.lower())
+    return f"{b}:{i}:{i + len(phrase)}" if i >= 0 else ""
+
+
+def same_place(a: str, b: str) -> bool:
+    """Do two positions of one page share a character?"""
+    if not a or not b:
+        return False
+    (block_a, start_a, end_a), (block_b, start_b, end_b) = (map(int, x.split(":")) for x in (a, b))
+    return block_a == block_b and start_a < end_b and start_b < end_a
+
+
 NEIGHBOUR_CHARS = 300
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 

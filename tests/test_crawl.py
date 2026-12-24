@@ -139,3 +139,31 @@ def test_fetch_retries_transient_status(monkeypatch):
     r = crawl_mod.fetch("https://example.pl/a/")
     assert r is not None and r.status_code == 200 and len(waits) == 1
 
+
+def test_removing_excerpts_does_not_depend_on_the_order_of_a_set():
+    """A listing quotes one text found on pages 0 and 1 and one found on pages 1 and 2. Taken for
+    quotes of two pages they are excerpts, taken for two quotes of page 1 they stay - and Python
+    orders a set of strings differently in every process."""
+    import os
+    import subprocess
+    import sys
+
+    program = """
+import json, sys
+sys.path.insert(0, "tests")
+from conftest import page
+from internal_linking.crawl import strip_excerpts
+first = "Oferujemy kompleksowe usługi remontowe dla domów i mieszkań w całej okolicy miasta"
+second = "Wymiana instalacji elektrycznej w starym budownictwie wymaga zgody i projektu technicznego"
+def with_texts(url, *texts, **kw):
+    return page(url, url, "", blocks=[{"tag": "p", "text": t, "raw": t} for t in texts], **kw)
+urls = [f"example.pl/p{n}/" for n in range(3)]
+pages = [with_texts("https://" + u, *texts) for u, texts in zip(urls, ([first], [first, second], [second]))]
+pages.append(with_texts("https://example.pl/lista/", first, second, "Własny tekst listy.", content_links=urls))
+strip_excerpts(pages, 5)
+print(json.dumps([b["raw"] for b in pages[-1]["blocks"]], ensure_ascii=False))
+"""
+    runs = [subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                             env={**os.environ, "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8"}) for seed in range(1, 9)]
+    results = {run.communicate()[0].strip() for run in runs}
+    assert results == {'["Własny tekst listy."]'}

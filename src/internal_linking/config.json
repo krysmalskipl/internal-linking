@@ -15,5 +15,8 @@
   "value_min": 0,
   "orphan_boost": 0,
   "anchor_pick_min": 0,
-  "archive_patterns": ["/(tag|tags|tagi|author|authors|autor|autorzy)/", "/page/\\d+/?$", "^/\\d{4}/(\\d{2}/)?$"]
+  "archive_patterns": ["/(tag|tags|tagi|author|authors|autor|autorzy)/", "/page/\\d+/?$", "^/\\d{4}/(\\d{2}/)?$"],
+  "models": {
+    "gemini-decision-2": {"score_min": 0.75, "context_min": 0.7}
+  }
 }

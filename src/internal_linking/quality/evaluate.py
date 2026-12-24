@@ -5,7 +5,8 @@ current `run` output (recommendations.csv). Prints the AUC of each signal - the 
 page similarity from the embeddings - with a 90% bootstrap interval (1.0 = separates good links
 from bad perfectly, 0.5 = random; a wide interval means more labels are needed), and the precision
 of the current thresholds per match type. Then grid-searches the thresholds: the combination that
-accepts the most good links at precision ≥ target, never going below --score-floor. A similarity
+accepts the most good links at precision ≥ target, never going below --score-floor (by default the
+decision model's own default score: 0.9 for Jev, 0.75 for Gemini Decision 2). A similarity
 threshold is only set when it improves on none. The thresholds are shared by all domains;
 --write-config saves them to ./config.json (or --config).
 
@@ -19,7 +20,7 @@ import numpy as np
 from scipy.stats import rankdata
 
 from ..common import data_dir, read_csv
-from ..config import load_config, save_config
+from ..config import default_config, load_config, run_model, save_config
 
 YES, NO = {"1", "tak", "t", "y", "yes", "ok"}, {"0", "nie", "n", "no"}
 SIGNALS = ["score", "jev_context", "jev_anchor", "jev_value", "jev_cannibalisation", "similarity"]
@@ -27,7 +28,7 @@ LOWER_IS_BETTER = {"jev_cannibalisation"}
 BY_MEANING = {"fanout", "semantic"}
 MEANING_SIGNALS = ["score", "jev_context", "jev_anchor", "passage_similarity", "similarity"]
 GRID = {
-    "score_min": [0.8, 0.85, 0.9, 0.93, 0.95, 0.97],
+    "score_min": [0.7, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97],
     "context_min": [0.5, 0.6, 0.7, 0.75, 0.8, 0.85],
     "anchor_min": [0.5, 0.6, 0.7, 0.8],
 }
@@ -108,7 +109,10 @@ def evaluate(args) -> None:
     labelled_all = load_labelled(args.domain)
     meaning = [(r, ok) for r, ok in labelled_all if r.get("anchor_type") in BY_MEANING]
     labelled = [(r, ok) for r, ok in labelled_all if r.get("anchor_type") not in BY_MEANING]
-    base = load_config(args.config)
+    models = {run_model(data_dir(d)) for d in args.domain}
+    model = models.pop() if len(models) == 1 else ""  # scores of different models share no thresholds of their own
+    base = load_config(args.config, model)
+    floor = default_config(model)["score_min"] if args.score_floor is None else args.score_floor
     y = np.array([ok for _, ok in labelled], dtype=int)
     if len(y) < MIN_LABELS or len(set(y)) < 2:
         if meaning:
@@ -131,7 +135,7 @@ def evaluate(args) -> None:
     best = None
     for values in itertools.product(*grid.values()):
         cfg = {**base, **dict(zip(grid, values))}
-        if cfg["score_min"] < args.score_floor:
+        if cfg["score_min"] < floor:
             continue
         accepted = [ok for r, ok in labelled if passes(r, cfg)]
         if not accepted:
@@ -160,6 +164,7 @@ def add_parser(sub) -> None:
     p = sub.add_parser("evaluate", help="signal AUC on hand labels and threshold tuning")
     p.add_argument("--domain", action="append", required=True, help="labelled domain (repeatable)")
     p.add_argument("--target-precision", type=float, default=0.9)
-    p.add_argument("--score-floor", type=float, default=0.9, help="never set score_min below this")
+    p.add_argument("--score-floor", type=float,
+                   help="never set score_min below this (default: the default score of the model behind the results)")
     p.add_argument("--write-config", action="store_true", help="save the thresholds to ./config.json")
     p.set_defaults(func=evaluate)

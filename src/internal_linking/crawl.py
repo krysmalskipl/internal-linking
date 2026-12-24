@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 from urllib import robotparser
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin
 
 import requests
 from bs4 import BeautifulSoup
@@ -178,6 +178,11 @@ def link_target(a, url: str, domain: str) -> str | None:
     return norm_url(href) if href.startswith("http") and is_internal(href, domain) else None
 
 
+def full_url(a, url: str) -> str:
+    """The absolute address an <a> points to, query included, without the #fragment."""
+    return urldefrag(urljoin(url, a["href"].strip())).url
+
+
 def extract(url: str, html: str, domain: str) -> dict:
     soup = BeautifulSoup(html, "html.parser")
     canonical = soup.find("link", rel="canonical")
@@ -203,10 +208,11 @@ def extract(url: str, html: str, domain: str) -> dict:
     raw = [clean_text(b) for b in leaves]
     # a block inside a link (a whole post card wrapped in <a>) is link text itself
     wrapping = [b.find_parent("a", href=True) for b in leaves]
-    anchors = [[[t, clean_text(a)] for a in b.find_all("a", href=True) if (t := link_target(a, url, domain))]
-               + ([[t, r]] if w is not None and (t := link_target(w, url, domain)) else [])
+    # [normalised target, link text, the address as written] - the last one is what a visitor opens
+    anchors = [[[t, clean_text(a), full_url(a, url)] for a in b.find_all("a", href=True) if (t := link_target(a, url, domain))]
+               + ([[t, r, full_url(w, url)]] if w is not None and (t := link_target(w, url, domain)) else [])
                for b, w, r in zip(leaves, wrapping, raw)]
-    leaf_links = [sorted({t for t, _ in an} - {norm_url(url)}) for an in anchors]
+    leaf_links = [sorted({t for t, *_ in an} - {norm_url(url)}) for an in anchors]
     # existing link text and code become a separator so they are never proposed as a new anchor;
     # a separator at the end of each block keeps a phrase from spanning a heading and a paragraph
     for a in content.find_all(["a", "pre", "code"]):
@@ -317,14 +323,15 @@ def strip_excerpts(pages: list[dict], min_words: int = 150) -> int:
             key, cut = excerpt_key(b["raw"])
             if len(key.split()) < EXCERPT_WORDS:
                 continue
-            for q in (starts.get(first_words(key), set()) & linked) - {u}:
+            previews = []  # sorted: a set's order changes from run to run, and with it the content left
+            for q in sorted((starts.get(first_words(key), set()) & linked) - {u}):
                 meta, text = keys[q]
                 if key == meta or (cut and (meta.startswith(key) or key in text)):
-                    hits.append((n, q, True))
-                    break
-                if key in text or key in meta:
-                    hits.append((n, q, False))
-                    break
+                    previews.append((n, q, True))
+                elif key in text or key in meta:
+                    previews.append((n, q, False))
+            if previews:  # one page per block, a certain excerpt before a possible quote
+                hits.append(next((h for h in previews if h[2]), previews[0]))
         if len({q for _, q, _ in hits}) >= 2:
             found[u] = {n for n, _, _ in hits}
         elif any(strong for _, _, strong in hits):

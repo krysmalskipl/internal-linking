@@ -7,6 +7,8 @@ at most 3 letters, so "wymianie opon zimowych" matches the target "Wymiana opon 
 
 - exact:   the phrase covers all keywords of the target (from its title, H1 or slug)
 - partial: the phrase contains at least 2 target words, including a distinctive one
+A hyphenated word counts by the part that means something ("e-mail" = "mail", "on-page" = "page"),
+and a few two-letter words are topics in their own right (AI, UX - SHORT_TOPICS).
 Single words ("usług", "contact") are never anchors. Existing link text is replaced by a separator
 in the content blocks (see crawl.py), so a phrase never overlaps it. Headings are never used.
 """
@@ -35,6 +37,8 @@ guide complete ultimate definitive practical introduction overview tips tricks w
 step steps year years things everything need know""".split()),
 }
 SUPPORTED_LANGS = tuple(STOPWORDS)
+# words of two letters are noise ("ok", "np", "e" + "mail") except these, which name a topic
+SHORT_TOPICS = {"ai", "ux", "ui", "it", "hr", "pr", "vr", "ar", "ml", "tv", "3d", "2d", "5g", "h1"}
 # frequent function words used to guess the language when <html lang> is missing or unsupported
 LANG_MARKERS = {
     "pl": {"i", "w", "na", "z", "do", "się", "jest", "nie", "to", "że", "od", "dla", "jak", "oraz"},
@@ -73,9 +77,21 @@ def is_filler(word: str, lang: str = "pl") -> bool:
     return word in STOPWORDS[lang] or word.isdigit()
 
 
+def is_long_enough(word: str) -> bool:
+    return len(word) > 2 or word in SHORT_TOPICS
+
+
+def other_parts(token_words: list[str]) -> tuple[str, ...]:
+    """Parts of a token that can stand for it when its first part says nothing: "e-mail" →
+    mail, "on-page" → page, "8-yard" → yard. None for "SEO-owych" - its first part is the word."""
+    if len(token_words) < 2 or (is_long_enough(token_words[0]) and not token_words[0].isdigit()):
+        return ()
+    return tuple(w for w in token_words[1:] if is_long_enough(w) and not w.isdigit())
+
+
 @lru_cache(maxsize=100_000)
 def _content_words(text: str, lang: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(fold(w) for w in words(text) if not is_filler(w, lang) and len(w) > 2))
+    return tuple(dict.fromkeys(fold(w) for w in words(text) if not is_filler(w, lang) and is_long_enough(w)))
 
 
 def content_words(text: str, lang: str = "pl") -> list[str]:
@@ -176,13 +192,16 @@ class AnchorFinder:
 
     def tokens(self, text: str) -> tuple:
         """Tokenised text, computed once per distinct text: (tokens, first word of each token
-        lower-cased, its folded form, index keys present)."""
+        lower-cased, its folded form, other_parts by token number, index keys present)."""
         cached = self._tokens.get(text)
         if cached is None:
             tokens = re.findall(r"\S+", text)
-            norm = [(words(t) or [""])[0] for t in tokens]
+            split = [words(t) for t in tokens]
+            norm = [w[0] if w else "" for w in split]
             folded = [fold(w) for w in norm]
-            cached = (tokens, norm, folded, {word_key(f) for f in folded if f})
+            parts = {n: tuple(map(fold, p)) for n, w in enumerate(split) if (p := other_parts(w))}
+            cached = (tokens, norm, folded, parts, {word_key(f) for f in folded if f}
+                      | {word_key(f) for p in parts.values() for f in p})
             self._tokens[text] = cached
         return cached
 
@@ -208,25 +227,31 @@ class AnchorFinder:
         vocab, keyphrases, distinctive, by_key = self.profile(target_title, target_h1, target_url, lang)
         if not vocab:
             return None
-        tokens, norm, folded, keys = self.tokens(src_text)
+        tokens, norm, folded, parts, keys = self.tokens(src_text)
         # a phrase needs min_hits target words, and each can only match a word with the same key
         if sum(len(ks) for key, ks in by_key.items() if key in keys) < min_hits:
             return None
         own = content_words(src_title, lang)
+        weak = {k for k, v in enumerate(vocab) if v in SHORT_TOPICS and k not in distinctive}
 
-        def match(n: int) -> int | None:
-            f = folded[n]
-            return next((k for k in by_key.get(word_key(f), ()) if same_word(vocab[k], f)), None)
+        def match(n: int) -> tuple[int, str] | None:
+            """The target word a token stands for, and the part of the token that is that word."""
+            for f in (folded[n], *parts.get(n, ())):
+                for k in by_key.get(word_key(f), ()):
+                    if same_word(vocab[k], f):
+                        return k, f
+            return None
 
         def strong(n: int) -> bool:
             """The word is the target word or a close form of it, not just a shared stem."""
-            f, v = folded[n], vocab[match(n)]
+            k, f = match(n)
+            v = vocab[k]
             p = len(os.path.commonprefix([f, v]))
             return p >= min(STRONG, len(f), len(v)) or max(len(f), len(v)) - p <= SHORT_ENDING
 
         best, best_score = None, None
         for i in range(len(tokens)):
-            if is_filler(norm[i], lang) or match(i) is None:
+            if (is_filler(norm[i], lang) and i not in parts) or match(i) is None:
                 continue
             hits: set[int] = set()
             gap, conjunction = 0, False
@@ -235,21 +260,24 @@ class AnchorFinder:
                 if not w or (j > i and tokens[j].startswith(OPENERS)):
                     break
                 conjunction = conjunction or (j > i and w in CONJUNCTIONS.get(lang, ()))
-                gap = gap + 1 if is_filler(w, lang) else 0
+                found = match(j) if j in parts else None
+                filler = is_filler(w, lang) and found is None
+                gap = gap + 1 if filler else 0
                 if gap > MAX_GAP:
                     break
-                if not is_filler(w, lang):
-                    k = match(j)
-                    if k is None:
+                if not filler:
+                    found = found or match(j)
+                    if found is None:
                         break  # every content word of the phrase must come from the target
-                    hits.add(k)
-                    enough = len(hits) >= min_hits
+                    hits.add(found[0])
                     # a phrase describing the source page itself (e.g. "bikes" on a page about
                     # e-bikes) would cannibalise it - skip
                     about_source = all(any(same_word(vocab[h], o) for o in own) for h in hits)
                     # the longest target name (title, H1 or slug) fully covered by the phrase
                     covered = max((k for k in keyphrases if k <= hits), key=len, default=set())
                     exact = bool(covered)
+                    # "AI" on a site that writes about AI adds nothing to a partial phrase ("AI answers")
+                    enough = len(hits if exact else hits - weak) >= min_hits
                     # a target's full name is specific on its own; a partial match needs a
                     # distinctive word so generic phrases are not picked up
                     # a partial phrase starts and ends on the target's own words, with no conjunction

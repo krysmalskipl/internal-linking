@@ -52,7 +52,7 @@ def check(page: dict | None, link: dict) -> tuple[str, str, str]:
     if page is None:
         return "page_error", "", ""
     target = norm_url(link["target_url"])
-    found = [(b, text) for b in page.get("blocks", []) for t, text in b.get("anchors", []) if t == target]
+    found = [(b, text) for b in page.get("blocks", []) for t, text, *_ in b.get("anchors", []) if t == target]
     note = f"linked {len(found)} times on the page" if len(found) > 1 else ""
     if not found:
         if target in page.get("content_links", []):

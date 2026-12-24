@@ -36,14 +36,15 @@ def labels(folder: Path) -> dict[tuple[str, str, str], tuple[bool, str]]:
         return {(r["source_url"], r["target_url"], r["anchor"]): (r["ok"] == "1", r.get("why", "")) for r in csv.DictReader(f)}
 
 
-def replay(folder: Path, cfg: dict) -> dict:
-    """Candidates from the saved pages, Jev answers from the cache only, then the usual selection."""
+def replay(folder: Path, cfg: dict, answers: str = "jev_pairs.jsonl", version: str = LEGACY) -> dict:
+    """Candidates from the saved pages, answers from the cache only (Jev's, or another model's from
+    compare/), then the usual selection."""
     pages = jsonl(folder, "pages.jsonl")
-    cache = {r["key"]: r["response"] for r in jsonl(folder, "jev_pairs.jsonl")}
+    cache = {r["key"]: r["response"] for r in jsonl(folder, answers) if r.get("response")}
     rows, _ = pipeline.find_candidates(pages, cfg)
     to_judge = 0
     for r in rows:
-        answer = cache.get(pairs.cache_key(r["_state"], r["lang"], LEGACY))
+        answer = cache.get(pairs.cache_key(r["_state"], r["lang"], version))
         if answer is not None and pairs.well_formed(answer, r["lang"]):
             r.update(pairs.summarize(answer, r["lang"]))
         else:

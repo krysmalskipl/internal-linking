@@ -3,7 +3,8 @@
 Every judged suggestion is embedded as data; the page applies the thresholds in the browser, so
 the filters (score, context, anchor, value, cannibalisation and page similarity in %, links per
 page, match type, search) change the selection live. It opens with the thresholds used by the run,
-so its default selection matches links.csv.
+so its default selection matches links.csv (evaluate() repeats pipeline.select(); tests/test_parity.py
+compares the two).
 
 The Graph view draws the whole site with force-graph (vendor/, inlined so the file works offline):
 pages sized by their links in, the links in content today, the new links and - with embeddings -
@@ -21,7 +22,7 @@ import numpy as np
 from . import agent, broken, embeddings, fanout, verify
 from .anchors import detect_lang
 from .common import clean_title, data_dir, is_archive, norm_url, now, read_csv, read_jsonl, site_suffixes
-from .config import load_config
+from .config import load_config, run_model
 from .crawl import strip_boilerplate, strip_excerpts
 
 NUMERIC = {"score": "sc", "jev_context": "cx", "jev_anchor": "an", "jev_value": "va", "jev_cannibalisation": "ca",
@@ -37,6 +38,11 @@ def _num(value) -> float | None:
         return None
 
 
+def _pct(threshold: float) -> float:
+    """0.9 → 90, 0.895 → 89.5: the sliders work in percent, and a finer threshold is kept as it is."""
+    return round(threshold * 100, 3)
+
+
 def _compact(r: dict) -> dict:
     row = {"s": r["source_url"], "st": r.get("source_title", ""), "t": r["target_url"],
            "tt": r.get("target_title", ""), "a": r["anchor"], "ty": r.get("anchor_type", ""),
@@ -44,6 +50,8 @@ def _compact(r: dict) -> dict:
            "l": r.get("lang", ""), "m": int(r.get("in_menu") or 0)}
     for field, key in NUMERIC.items():
         row[key] = _num(r.get(field))
+    if r.get("position"):
+        row["p"] = [int(x) for x in r["position"].split(":")]
     if r.get("keyword"):
         row["k"] = r["keyword"]
     if r.get("subquery"):
@@ -120,13 +128,14 @@ def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links
         "domain": domain,
         "run_at": run.get("run_at", ""),  # when `run` made the suggestions
         "built_at": now(),                # when this file was written (a rebuild: later)
-        "defaults": {"score": round(cfg["score_min"] * 100), "ctx": round(cfg["context_min"] * 100),
-                     "anc": round(cfg["anchor_min"] * 100), "val": round(cfg.get("value_min", 0) * 100),
-                     "can": round(cfg["cannibalisation_max"] * 100),
-                     "sim": round(cfg.get("similarity_min", 0) * 100), "max": max_links,
-                     "msc": round(cfg.get("meaning_score_min", 0) * 100),
+        "defaults": {"score": _pct(cfg["score_min"]), "ctx": _pct(cfg["context_min"]),
+                     "anc": _pct(cfg["anchor_min"]), "val": _pct(cfg.get("value_min", 0)),
+                     "can": _pct(cfg["cannibalisation_max"]),
+                     "sim": _pct(cfg.get("similarity_min", 0)), "max": max_links,
+                     "msc": _pct(cfg.get("meaning_score_min", 0)),
                      "maxt": min(cfg.get("max_links_per_target") or NO_LIMIT, NO_LIMIT)},
         "no_limit": NO_LIMIT,
+        "orphan_boost": cfg.get("orphan_boost") or 0,
         "model": run.get("model", ""),
         "stats": stats or run.get("stats", {}),
         "embeddings": f"{model}, {dims} dimensions" if vectors else "",
@@ -151,7 +160,7 @@ def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links
 
 def rebuild(args) -> None:
     """Rebuilds report.html from data/<domain>/recommendations.csv - no crawl, no Jev calls."""
-    cfg = load_config(args.config)
+    load_config(args.config)  # a broken config.json is reported first, whatever the domains hold
     missing = 0
     for domain in args.domain:
         ddir = data_dir(domain)
@@ -160,6 +169,7 @@ def rebuild(args) -> None:
             print(f"! {domain}: no {src} - run `internal-linking run --domain {domain}` first")
             missing += 1
             continue
+        cfg = load_config(args.config, run_model(ddir))  # the model that gave the scores, not today's .env
         rows = read_csv(src)
         pages = read_jsonl(ddir / "pages.jsonl")
         vectors, _ = embeddings.embed_pages(pages, ddir, compute=False)  # cached only - no API calls
@@ -417,14 +427,21 @@ const REASONS = { cannibalisation:"the phrase is the source page's own topic", o
   low_similarity:"the two pages are far apart in meaning (embeddings)",
   too_generic:"phrase too generic", wrong_intent:"reader expects another kind of page here",
   navigation_or_template:"list, navigation or repeated block", limit:"per-page limit - better links won", target_limit:"per-target limit - better links to this page won",
-  duplicate_phrase:"this phrase already carries a better link", not_judged:"not judged by decision model (API error)",
+  duplicate_phrase:"this phrase, or part of it, already carries a better link", not_judged:"not judged by decision model (API error)",
   refused:"refused by decision model (safety filter)",
   filtered:"hidden by type, language, keyword or search filter" };
 const KEY = "il-filters:" + D.domain;
 const langs = [...new Set(rows.map(r => r.l).filter(Boolean))];
 const keywords = [...new Set(rows.map(r => r.k).filter(Boolean))].sort();
 let S = { ...D.defaults, type:"all", lang:"all", kw:"all", q:"", view:"out", sort:"count", hidden:{} };
-try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+// filters set by hand come back when the report is opened again - but not in a report made with other
+// thresholds: that one opens with its own, so it shows the links of links.csv
+const BASE = JSON.stringify(D.defaults);
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+  if (saved.base !== BASE) for (const k in D.defaults) delete saved[k];
+  Object.assign(S, saved, { base: BASE });
+} catch (e) {}
 if (!["out", "in", "pagelist", "graph", "verify", "keywords", "fanout", "broken", "rejected"].includes(S.view)) S.view = S.view === "targets" ? "in" : "out";
 const inbound = u => (D.pages[u] || {}).in;
 // how a page is linked today: "orphan" - no internal link at all (only the sitemap knows it);
@@ -462,13 +479,12 @@ const BROKEN = D.broken || [];
 if (!BROKEN.length) { $("tab-broken").hidden = true; if (S.view === "broken") S.view = "out"; }
 const FAN = D.fanout && D.fanout.rows.length ? D.fanout : null;
 if (!FAN) { $("tab-fan").hidden = true; if (S.view === "fanout") S.view = "out"; }
-// match types: by name (exact, partial) and by meaning (fanout, semantic - see README, Fan-out)
+// match types: by name (exact, partial) and by meaning (fanout, semantic - see docs/fanout.md)
 const TYPES = { exact: "exact", partial: "partial", fanout: "fan-out (by sub-query)", semantic: "semantic (by meaning)" };
 const types = Object.keys(TYPES).filter(t => rows.some(r => r.ty === t));
 $("f-type").innerHTML = '<option value="all">all types</option>' + types.map(t => `<option value="${t}">${esc(TYPES[t])} only</option>`).join("");
 if (S.type !== "all" && !types.includes(S.type)) S.type = "all";
 if (!rows.some(r => r.ty === "fanout" || r.ty === "semantic")) $("f-msc-wrap").hidden = true;
-if (S.msc == null) S.msc = D.defaults.msc;  // filters saved by 0.6.0 have no such slider
 // verify.py statuses: class of the badge, label (icon + words, never colour alone)
 const VSTATE = { ok: ["new", "✓ inserted"], other_text: ["weak", "! other link text"], other_place: ["weak", "! other passage"],
   outside_content: ["weak", "! menu or footer only"], missing: ["orphan", "✗ not linked yet"],
@@ -478,31 +494,39 @@ if (langs.length < 2) $("f-lang-wrap").hidden = true;
 $("f-kw").innerHTML = '<option value="all">all keywords</option>' + keywords.map(k => `<option>${esc(k)}</option>`).join("");
 if (!keywords.length) { $("f-kw-wrap").hidden = true; $("tab-kw").hidden = true; if (S.view === "keywords") S.view = "out"; }
 
+// the same rules, order and limits as select() in pipeline.py
+const below = (x, percent) => Math.round(x * 1e5) < Math.round(percent * 1e3);  // 0.57 * 100 is 56.99…
+const boost = u => { const n = D.orphan_boost ? (D.pages[u] || {}).in : null;
+  return n == null ? 0 : n === 0 ? D.orphan_boost : n <= 2 ? D.orphan_boost / 2 : 0; };
+const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const samePlace = (p, o) => p && o && p[0] === o[0] && p[1] < o[2] && o[1] < p[2];
 function evaluate() {
   const q = S.q.trim().toLowerCase();
   for (const r of rows) {
     let why = "";
     if (r.sc == null) why = "not_judged";
-    else if (r.ca * 100 >= S.can) why = "cannibalisation";
-    else if (r.cx * 100 < S.ctx) why = "off_topic";
-    else if (r.an * 100 < S.anc) why = "weak_anchor";
-    else if (r.va * 100 < S.val) why = "low_value";
-    else if (r.si != null && r.si * 100 < S.sim) why = "low_similarity";
-    else if (r.sc * 100 < S.score) why = r.v && r.v !== "ok" ? r.v : "low_score";
-    else if ((r.ty === "fanout" || r.ty === "semantic") && r.sc * 100 < S.msc) why = "low_score";
+    else if (!below(r.ca, S.can)) why = "cannibalisation";
+    else if (below(r.cx, S.ctx)) why = "off_topic";
+    else if (below(r.an, S.anc)) why = "weak_anchor";
+    else if (r.va != null && below(r.va, S.val)) why = "low_value";
+    else if (r.si != null && below(r.si, S.sim)) why = "low_similarity";
+    else if (below(r.sc, S.score)) why = r.v && r.v !== "ok" ? r.v : "low_score";
+    else if ((r.ty === "fanout" || r.ty === "semantic") && below(r.sc, S.msc)) why = "low_score";
     else if ((S.type !== "all" && r.ty !== S.type) || (S.lang !== "all" && r.l !== S.lang) ||
              (S.kw !== "all" && r.k !== S.kw) ||
              (q && ![r.s, r.st, r.t, r.tt, r.a, r.c].some(x => String(x).toLowerCase().includes(q)))) why = "filtered";
     r._why = why;
   }
-  const passing = rows.filter(r => !r._why).sort((a, b) => b.sc - a.sc || b.cx - a.cx || (b.si ?? 0) - (a.si ?? 0));
-  const used = new Set(), perPage = {}, perTarget = {}, maxt = S.maxt >= NO_LIMIT ? Infinity : S.maxt;
+  const passing = rows.filter(r => !r._why).sort((a, b) => (b.sc + boost(b.t)) - (a.sc + boost(a.t)) || b.cx - a.cx ||
+    (b.va ?? 0) - (a.va ?? 0) || (b.si ?? 0) - (a.si ?? 0) || order(a.s, b.s) || order(a.t, b.t));
+  const used = new Set(), places = {}, perPage = {}, perTarget = {}, maxt = S.maxt >= NO_LIMIT ? Infinity : S.maxt;
   for (const r of passing) {
     const key = r.s + "\u0000" + r.a.toLowerCase();
-    if (used.has(key)) { r._why = "duplicate_phrase"; continue; }
+    const taken = places[r.s] = places[r.s] || [];
+    if (used.has(key) || taken.some(p => samePlace(r.p, p))) { r._why = "duplicate_phrase"; continue; }
     if ((perPage[r.s] || 0) >= S.max) { r._why = "limit"; continue; }
     if (!r.k && (perTarget[r.t] || 0) >= maxt) { r._why = "target_limit"; continue; }  // keyword mode: no limit
-    used.add(key); perPage[r.s] = (perPage[r.s] || 0) + 1; perTarget[r.t] = (perTarget[r.t] || 0) + 1;
+    used.add(key); taken.push(r.p); perPage[r.s] = (perPage[r.s] || 0) + 1; perTarget[r.t] = (perTarget[r.t] || 0) + 1;
   }
   return rows.filter(r => !r._why);
 }

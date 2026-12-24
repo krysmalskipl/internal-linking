@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import requests
@@ -89,37 +90,38 @@ def api_key() -> str:
     return key
 
 
-def _requested_model() -> str:
-    return env("DECISION_MODEL") or env("JEV_MODEL")
+def _requested_model(get: Callable[[str], str] = env) -> str:
+    return get("DECISION_MODEL") or get("JEV_MODEL")
 
 
-def jev_provider() -> str:
-    explicit = env("DECISION_PROVIDER").lower()
+def jev_provider(get: Callable[[str], str] = env) -> str:
+    explicit = get("DECISION_PROVIDER").lower()
     if explicit == "typesafe":
         return "TypeSafe"
     if explicit == "google":
         return "Google"
     if explicit == "openrouter":
         return "OpenRouter"
-    if env("TYPESAFE_API_KEY"):
+    if get("TYPESAFE_API_KEY"):
         return "TypeSafe"
-    requested = _requested_model()
-    if env("GEMINI_API_KEY") and (not env("OPENROUTER_API_KEY") or requested.startswith(("gemini-", "google/gemini-"))):
+    requested = _requested_model(get)
+    if get("GEMINI_API_KEY") and (not get("OPENROUTER_API_KEY") or requested.startswith(("gemini-", "google/gemini-"))):
         return "Google"
     return "OpenRouter"
 
 
-def jev_version() -> str:
+def jev_version(get: Callable[[str], str] = env) -> str:
     """Canonical decision model version shared across providers (typesafe/jev-1.13 and jev-1.13.0
     are both jev-1.13; google/gemini-decision-2 and gemini-decision-2 are both gemini-decision-2).
-    Part of the answer cache key."""
-    provider = jev_provider()
+    Part of the answer cache key, and picks the default thresholds (config.py). `get` reads a
+    setting; the panel passes its own, because env() copies .env into the process."""
+    provider = jev_provider(get)
     if provider == "TypeSafe":
-        model = env("TYPESAFE_MODEL") or TYPESAFE_MODEL_DEFAULT
+        model = get("TYPESAFE_MODEL") or TYPESAFE_MODEL_DEFAULT
     elif provider == "Google":
-        model = env("GEMINI_MODEL") or _requested_model() or GEMINI_MODEL_DEFAULT
+        model = get("GEMINI_MODEL") or _requested_model(get) or GEMINI_MODEL_DEFAULT
     else:
-        model = _requested_model() or MODEL_DEFAULT
+        model = _requested_model(get) or MODEL_DEFAULT
     model = model.removeprefix("typesafe/").removeprefix("google/")
     return re.sub(r"(\.0)+$", "", model)
 

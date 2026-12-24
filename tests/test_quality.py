@@ -135,3 +135,18 @@ def test_label_server_ui_and_security(tmp_path):
     finally:
         httpd.shutdown()
 
+
+def test_the_score_floor_follows_the_model_behind_the_results(tmp_path):
+    """Good links scored 0.76-0.85 and bad ones below 0.6: Gemini's thresholds may go down to 0.75,
+    Jev's stay at 0.9."""
+    rows = [{**rec(i, True, 0.7), "score": 0.95 if i < 3 else 0.76 + i / 500} for i in range(30)]
+    rows += [{**rec(30 + i, False, 0.7), "score": 0.5} for i in range(10)]
+    ddir = setup(tmp_path, rows)
+    got = {}
+    for model in ("gemini-decision-2", "jev-1.13"):
+        (ddir / "run.json").write_text(json.dumps({"model": model}), encoding="utf-8")
+        path = tmp_path / f"{model}.json"
+        evaluate.evaluate(types.SimpleNamespace(domain=["example.pl"], config=str(path), target_precision=0.9,
+                                                score_floor=None, write_config=True))
+        got[model] = json.loads(path.read_text(encoding="utf-8"))["score_min"]
+    assert got["gemini-decision-2"] == 0.75 and got["jev-1.13"] >= 0.9

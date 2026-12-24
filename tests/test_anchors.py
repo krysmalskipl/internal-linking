@@ -1,5 +1,7 @@
 from internal_linking.anchors import AnchorFinder, content_words, same_word
 
+from conftest import page
+
 
 def test_same_word_matches_inflection_only():
     assert same_word("konsultacja", "konsultacji")
@@ -116,3 +118,33 @@ def test_text_outside_blocks_is_never_a_link_source(site):
     blocks = [{"tag": "inne", "text": "Opinie: Anna K Wymiana opon zimowych Kasia W Rekonsultacja"}]
     assert finder.find_in_blocks(blocks, "Realizacje", "Wymiana opon zimowych", "Wymiana opon zimowych",
                                  "https://example.pl/wymiana-opon/") is None
+
+
+def find(site, text, title, url="https://example.pl/cel/"):
+    return AnchorFinder(site + [page(url, title, "Opis usługi.")]).find(text, "Blog", title, title, url)
+
+
+def test_a_hyphenated_word_counts_by_the_part_that_means_something(site):
+    assert find(site, "Dobry e-mail marketing daje zwrot.", "E-mail marketing") == ("e-mail marketing", "exact")
+    assert find(site, "Robimy pozycjonowanie e-commerce od lat.", "Pozycjonowanie e-commerce") == ("pozycjonowanie e-commerce", "exact")
+    assert find(site, "Zacznij od optymalizacji on-page strony.", "Optymalizacja on-page") == ("optymalizacji on-page", "exact")
+    # the first part is the word: "SEO-owych" is SEO; a number in front is still skipped, as before
+    assert find(site, "Lista działań SEO-owych dla firm.", "Działania SEO") == ("działań SEO-owych", "exact")
+    assert find(site, "Wynajem 8-jardowego kontenera na gruz.", "Wynajem kontenera") == ("Wynajem 8-jardowego kontenera", "exact")
+    # another word behind the hyphen does not match
+    assert find(site, "Nasz e-booki marketing opisuje.", "E-mail marketing") is None
+
+
+def test_two_letter_topics_count_as_words(site):
+    assert content_words("Audyt AI i UX dla np. HR") == ["audyt", "ai", "ux", "hr"]
+    assert find(site, "Zamów audyt AI w tym miesiącu.", "Audyt AI") == ("audyt AI", "exact")
+
+
+def test_ai_on_a_site_about_ai_does_not_make_a_generic_phrase_a_link(site):
+    pages = site + [page(f"https://example.pl/ai{n}/", f"{name} AI", "Tekst o AI.")
+                    for n, name in enumerate(["Modele", "Agenci", "Szkolenia", "Odpowiedzi wyszukiwarek"])]
+    finder = AnchorFinder(pages)
+    target = pages[-1]
+    assert finder.find("Coraz częściej odpowiedzi AI są błędne.", "Blog", target["title"], target["h1"], target["url"]) is None
+    assert finder.find("Sprawdź szkolenia AI w firmie.", "Blog", "Szkolenia AI", "Szkolenia AI", "https://example.pl/ai2/") \
+        == ("szkolenia AI", "exact")  # the whole name is still a link text

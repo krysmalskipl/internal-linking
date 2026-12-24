@@ -133,7 +133,48 @@ def test_soft_404_without_charset_header_and_naive_cached_timestamp(tmp_path, mo
     # rewrite cached entry with a naive timestamp from today - must not raise TypeError
     naive = datetime.now().isoformat(timespec="minutes")
     (tmp_path / broken.CACHE).write_text(
-        json.dumps({"url": OLD, "status": "soft 404", "final": OLD, "checked": naive}) + "\n", encoding="utf-8")
+        json.dumps({"url": f"https://{OLD}", "status": "soft 404", "final": OLD, "checked": naive}) + "\n", encoding="utf-8")
     found_again = broken.find(site_with_a_broken_link(), tmp_path)
     assert [b["status"] for b in found_again] == ["soft 404"] and len(calls) == 1
 
+
+def linked_page(href: str, domain: str = "www.example.pl") -> dict:
+    """A site of two pages, the first with one link in its content, crawled by the current version."""
+    from internal_linking.crawl import extract
+
+    html = f"""<html lang="pl"><head><title>Kontakt z firmą</title></head><body><main><h1>Kontakt z firmą</h1>
+    <p>Szczegóły znajdziesz tutaj: <a href="{href}">zobacz stronę</a> i napisz do nas.</p></main></body></html>"""
+    pages = [extract(f"https://{domain}/o-nas", html, domain),
+             page(f"https://{domain}/oferta", "Oferta", "Treść oferty.")]
+    return pipeline.prepare(pages, CFG)
+
+
+def test_a_link_is_checked_at_the_address_a_visitor_opens(tmp_path, monkeypatch):
+    calls = answers(monkeypatch, 404)
+    found = broken.find(linked_page("/kontakt?lang=pl#formularz"), tmp_path)
+    assert calls == ["https://www.example.pl/kontakt?lang=pl"]   # www, query, no added slash, no fragment
+    assert found[0]["broken_url"] == "https://www.example.pl/kontakt?lang=pl"
+
+
+def test_links_of_an_older_crawl_get_the_address_form_of_the_site(tmp_path, monkeypatch):
+    for n, (home, inner, expected) in enumerate([
+            ("https://www.example.pl/", "https://www.example.pl/oferta", "https://www.example.pl/stara"),
+            ("https://example.pl/", "https://example.pl/oferta/", "https://example.pl/stara/")]):
+        old = page(home, "Start", "Tekst.", blocks=[{"tag": "p", "text": "Tekst.", "raw": "Tekst.",
+                                                    "anchors": [["example.pl/stara/", "stara strona"]]}])
+        calls = answers(monkeypatch, 404)
+        (tmp_path / str(n)).mkdir()
+        broken.find(pipeline.prepare([old, page(inner, "Oferta", "Treść.")], CFG), tmp_path / str(n))
+        assert calls == [expected]
+
+
+def test_an_article_about_404_errors_is_not_a_missing_page(tmp_path, monkeypatch):
+    title = "<title>Błąd 404 - co to jest i jak go naprawić</title>"
+    noindex = title + '<meta name="robots" content="noindex, follow">'
+    for n, (href, html, broken_too) in enumerate([
+            ("/blog/blad-404", title, False),
+            ("/blog/blad-404", noindex, True),        # not meant to be found: the error page itself
+            ("/blog/stary-wpis", title, True)]):      # another address answered with the error page
+        answers(monkeypatch, 200, html=html)
+        (tmp_path / str(n)).mkdir()
+        assert bool(broken.find(linked_page(href), tmp_path / str(n))) is broken_too, (href, html)

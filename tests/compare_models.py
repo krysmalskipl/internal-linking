@@ -539,7 +539,7 @@ def print_report(results: dict) -> None:
         print(f"{m:28} {fmt_auc(aucs['score']):>18} {fmt_auc(aucs['jev_context']):>18} "
               f"{fmt_auc(aucs['jev_anchor']):>18} {fmt_auc(aucs['jev_value']):>18} "
               f"{fmt_auc(aucs['jev_cannibalisation']):>18}")
-    print("\nTrack A at DEFAULT thresholds (post pipeline.select):")
+    print("\nTrack A at each model's own DEFAULT thresholds (post pipeline.select):")
     print(f"{'model':28} {'acc':>4} {'good':>4} {'bad':>4} {'prec':>7} {'rec':>7} {'f1':>6}")
     for m in models:
         s = results["models"][m]["track_a"]["default_thresholds"]["post_select"]
@@ -604,7 +604,6 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     folder = Path(args.folder)
-    base_cfg = load_config()
     pages = read_jsonl_any(folder / "pages.jsonl")
 
     out = {"folder": str(folder), "baseline_model": args.models[0], "models": {}, "disagreements": {}}
@@ -612,6 +611,7 @@ def main(argv: list[str] | None = None) -> None:
     labelled_map = None
     for m in args.models:
         print(f"Evaluating {m}...")
+        base_cfg = load_config(model=canonical_version(m))  # what a run with this model uses
         res_a, st_a, labelled_map = eval_track_a(folder, pages, base_cfg, m, args.offline, args.workers)
         res_b = eval_track_b(folder, pages, base_cfg, res_a["tuned_thresholds"]["thresholds"], m, args.offline, args.workers)
         out["models"][m] = {"track_a": res_a, "track_b": res_b}
