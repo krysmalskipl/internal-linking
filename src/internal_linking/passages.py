@@ -122,7 +122,7 @@ def main_word(token: str, lang: str) -> str:
 
 def telling_words(text: str, lang: str) -> list[str]:
     """Folded words that can show two texts share a topic: no function words, and not the "e" of
-    "e-mail", which "e-commerce" has too. An acronym spelled with hyphens (E-E-A-T) keeps its letters."""
+    "e-mail", which "e-commerce" has too."""
     out = []
     for token in text.split():
         parts = words(token)

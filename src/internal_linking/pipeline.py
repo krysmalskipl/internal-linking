@@ -99,11 +99,12 @@ def prepare(pages: list[dict], cfg: dict, sources_re: str | None = None, targets
     pages = [p for p in pages if p["lang"]]
     suffixes = site_suffixes(pages)
     titles = [clean_title(p["title"], suffixes) for p in pages]
-    finder = AnchorFinder(pages)
+    archives = {j for j, p in enumerate(pages) if is_archive(p["url"], cfg)}
+    finder = AnchorFinder(pages, archives)
     # candidate pre-filter: key of every target keyword → targets, and keys of every source's text
     # (headings excluded); the exact phrase search then runs only where enough target words occur
-    vocab = [finder.profile(titles[j], p["h1"], p["url"], p["lang"])[0] for j, p in enumerate(pages)]
-    archives = {j for j, p in enumerate(pages) if is_archive(p["url"], cfg)}
+    profiles = [finder.profile(titles[j], p["h1"], p["url"], p["lang"]) for j, p in enumerate(pages)]
+    vocab = [profile[0] for profile in profiles]
     index: dict[str, list[int]] = {}
     for j, words_j in enumerate(vocab):
         if j not in archives and url_matches(pages[j]["url"], targets_re, targets_list):
@@ -121,6 +122,8 @@ def prepare(pages: list[dict], cfg: dict, sources_re: str | None = None, targets
         "archives": archives,
         "listings": sum(bool(p.get("listing")) for p in pages),
         "vocab": vocab,
+        # keys of the words that name a page alone (an acronym like E-E-A-T)
+        "alone": [{word_key(profile[0][k]) for k in profile[4]} for profile in profiles],
         "index": index,
         "source_keys": [text_keys(" ".join(b["text"] for b in p.get("blocks", []) if b["tag"] not in NO_LINK_BLOCKS),
                                   p["lang"]) for p in pages],
@@ -129,9 +132,10 @@ def prepare(pages: list[dict], cfg: dict, sources_re: str | None = None, targets
 
 
 def likely_targets(site: dict, keys: set[str], min_hits: int = 2) -> list[int]:
-    """Targets with at least min_hits keywords (min. 1 when the name has one word) among the keys."""
+    """Targets with at least min_hits keywords (min. 1 when the name has one word) among the keys, or
+    with a keyword that names the page alone."""
     hits = Counter(j for k in keys for j in site["index"].get(k, ()))
-    return sorted(j for j, n in hits.items() if n >= min(min_hits, len(site["vocab"][j])))
+    return sorted(j for j, n in hits.items() if n >= min(min_hits, len(site["vocab"][j])) or site["alone"][j] & keys)
 
 
 def drop_template_phrases(anchors: dict, cfg: dict, n_sources: int) -> int:

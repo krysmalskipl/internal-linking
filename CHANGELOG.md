@@ -8,6 +8,7 @@
 - **Overlapping phrases carry one link.** "Google Search Console" and "Search Console" in the same sentence are no longer both proposed. `recommendations.csv` has a new last column, `position`, for this.
 - **Broken links are checked at the address as written** - with `www`, the query and without an added trailing slash, which some servers answer with a 404. An article about 404 errors is no longer taken for a missing page. Pages saved by an older version get the address form of their site; crawl again for the exact ones.
 - **Hyphenated words and two-letter topics are found:** "e-mail marketing", "pozycjonowanie e-commerce", "on-page", "AI", "UX". On a site that writes about AI all the time, "AI" alone does not turn a generic phrase into a link. Expect some new pairs to be judged on the next run (about 35 of 1,180 on krysmalski.pl, half a cent).
+- **An acronym spelled letter by letter is one word:** "E-E-A-T" was read as four letters and ignored. When only one page has it in its title or H1, the acronym alone is a link to that page - on krysmalski.pl 4 good links to the E-E-A-T guide that were not proposed before.
 - **Fan-out and semantic links can start and end on a hyphenated word** ("e-mail marketing", "On-Page SEO", "12-yard skip"), and "e-commerce" no longer counts as sharing a word with "e-mail" because of the "e".
 - **Benchmark:** every pair now has an answer from every model, the 13 new ones included.
 - **Docs:** a short README with a one-command start (`uvx`); the details moved to `docs/`.

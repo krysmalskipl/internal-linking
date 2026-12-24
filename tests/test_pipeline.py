@@ -158,3 +158,12 @@ def test_defaults_follow_the_decision_model(tmp_path):
     own.write_text('{"score_min": 0.85}', encoding="utf-8")                      # your own value wins
     cfg = load_config(str(own), "gemini-decision-2")
     assert (cfg["score_min"], cfg["context_min"]) == (0.85, 0.7)
+
+
+def test_an_acronym_brings_the_page_named_after_it_a_link():
+    filler = " ".join(["Firma realizuje zlecenia na terenie miasta."] * 40)
+    pages = [page("https://example.pl/blog/linki/", "Zdobywanie linków", "Liczą się też sygnały E-E-A-T danej marki. " + filler),
+             page("https://example.pl/blog/eeat/", "Wytyczne E-E-A-T: jak budować zaufanie", filler),
+             page("https://example.pl/tag/e-e-a-t/", "E-E-A-T", filler)]
+    rows, _ = find_candidates(pages, load_config())
+    assert [(r["anchor"], r["target_url"]) for r in rows] == [("E-E-A-T", "https://example.pl/blog/eeat/")]  # not the tag

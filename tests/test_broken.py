@@ -178,3 +178,11 @@ def test_an_article_about_404_errors_is_not_a_missing_page(tmp_path, monkeypatch
         answers(monkeypatch, 200, html=html)
         (tmp_path / str(n)).mkdir()
         assert bool(broken.find(linked_page(href), tmp_path / str(n))) is broken_too, (href, html)
+
+
+def test_a_broken_link_named_by_an_acronym_gets_its_page():
+    pages = [page("https://example.pl/blog/eeat-poradnik/", "E-E-A-T: poradnik", "Tekst."),
+             page("https://example.pl/blog/linki/", "Zdobywanie linków", "Tekst.")]
+    titles = [p["title"] for p in pages]
+    assert broken.suggest("sygnały E-E-A-T", "example.pl/blog/stary-wpis/", pages, titles, "pl") == 0
+    assert broken.suggest("tutaj", "example.pl/blog/e-e-a-t/", pages, titles, "pl") == 0

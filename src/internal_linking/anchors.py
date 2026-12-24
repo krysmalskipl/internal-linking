@@ -9,13 +9,15 @@ at most 3 letters, so "wymianie opon zimowych" matches the target "Wymiana opon 
 - partial: the phrase contains at least 2 target words, including a distinctive one
 A hyphenated word counts by the part that means something ("e-mail" = "mail", "on-page" = "page"),
 and a few two-letter words are topics in their own right (AI, UX - SHORT_TOPICS).
-Single words ("usług", "contact") are never anchors. Existing link text is replaced by a separator
+Single words ("usług", "contact") are never anchors, except an acronym spelled letter by letter
+(E-E-A-T) that only one page has in its title or H1: it names that page. Existing link text is replaced by a separator
 in the content blocks (see crawl.py), so a phrase never overlaps it. Headings are never used.
 """
 import os
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Collection
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -69,7 +71,13 @@ def fold(word: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
 
 
+# an acronym spelled letter by letter: E-E-A-T, also with typographic hyphens
+SPELLED = re.compile(r"(?<![\w-])[^\W\d_](?:[-\u2010\u2011][^\W\d_]){2,}(?![\w-])")
+
+
 def words(text: str) -> list[str]:
+    """Lower-cased words; an acronym spelled letter by letter is one word (E-E-A-T → eeat)."""
+    text = SPELLED.sub(lambda m: re.sub(r"\W", "", m.group()), text)
     return re.findall(r"[0-9a-ząćęłńóśźż]+", text.lower())
 
 
@@ -137,7 +145,8 @@ def same_word(a: str, b: str) -> bool:
 
 
 class AnchorFinder:
-    def __init__(self, pages: list[dict]):
+    def __init__(self, pages: list[dict], archives: Collection[int] = ()):
+        """archives: indices of pages that are never targets (tags, authors, dates)."""
         # words (first 5 letters) present on almost every page (site name, author byline) do not
         # distinguish any target; service keywords may appear on half the pages and must stay
         c = Counter()
@@ -157,6 +166,12 @@ class AnchorFinder:
             lang = p.get("lang") if p.get("lang") in STOPWORDS else "pl"
             names.update({self.name_key(x, lang) for x in (p["title"], p["h1"]) if x})
         self.shared_names = {k for k, n in names.items() if n >= SHARED_NAME_PAGES}
+        # (language, word) → pages with the word in their title or H1
+        self.in_names = Counter()
+        for n, p in enumerate(pages):
+            if n not in archives:
+                lang = p.get("lang") if p.get("lang") in STOPWORDS else "pl"
+                self.in_names.update({(lang, w) for w in content_words(f"{p['title']} {p['h1']}", lang)})
         self._profiles: dict[tuple, tuple] = {}
         self._tokens: dict[str, tuple] = {}
 
@@ -165,7 +180,8 @@ class AnchorFinder:
         return tuple(sorted(content_words(text, lang)))
 
     def profile(self, target_title: str, target_h1: str, target_url: str, lang: str = "pl") -> tuple:
-        """Target keywords (title, H1, slug) - computed once per target."""
+        """Target keywords (title, H1, slug) - computed once per target: (keywords, names as sets of
+        keyword numbers, distinctive keywords, keywords by index key, keywords that name it alone)."""
         key = (target_title, target_h1, target_url, lang)
         if key not in self._profiles:
             slug = urlsplit(target_url).path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
@@ -187,7 +203,12 @@ class AnchorFinder:
             by_key: dict[str, list[int]] = {}
             for k, v in enumerate(vocab):
                 by_key.setdefault(word_key(v), []).append(k)
-            self._profiles[key] = (vocab, keyphrases, distinctive, by_key)
+            # E-E-A-T in the name of this page only is a name of its own - for a page (it has a URL),
+            # not for a keyword from the user's list, which asks for at least two of its words
+            spelled = {fold(w) for m in SPELLED.finditer(f"{target_title} {target_h1}") for w in words(m.group())}
+            alone = {k for k, v in enumerate(vocab) if target_url and v in spelled and self.in_names[(lang, v)] == 1}
+            keyphrases += [{k} for k in alone]
+            self._profiles[key] = (vocab, keyphrases, distinctive, by_key, alone)
         return self._profiles[key]
 
     def tokens(self, text: str) -> tuple:
@@ -224,12 +245,13 @@ class AnchorFinder:
              target_url: str, lang: str = "pl", min_hits: int = 2) -> tuple[str, str] | None:
         """(phrase, 'exact' | 'partial') or None when the text has no matching phrase.
         min_hits: target words the phrase needs (2 by default; 1 only for a user's one-word keyword)."""
-        vocab, keyphrases, distinctive, by_key = self.profile(target_title, target_h1, target_url, lang)
+        vocab, keyphrases, distinctive, by_key, alone = self.profile(target_title, target_h1, target_url, lang)
         if not vocab:
             return None
         tokens, norm, folded, parts, keys = self.tokens(src_text)
         # a phrase needs min_hits target words, and each can only match a word with the same key
-        if sum(len(ks) for key, ks in by_key.items() if key in keys) < min_hits:
+        if (sum(len(ks) for key, ks in by_key.items() if key in keys) < min_hits
+                and not any(word_key(vocab[k]) in keys for k in alone)):
             return None
         own = content_words(src_title, lang)
         weak = {k for k, v in enumerate(vocab) if v in SHORT_TOPICS and k not in distinctive}
@@ -277,7 +299,7 @@ class AnchorFinder:
                     covered = max((k for k in keyphrases if k <= hits), key=len, default=set())
                     exact = bool(covered)
                     # "AI" on a site that writes about AI adds nothing to a partial phrase ("AI answers")
-                    enough = len(hits if exact else hits - weak) >= min_hits
+                    enough = len(hits if exact else hits - weak) >= min_hits or bool(hits & alone)
                     # a target's full name is specific on its own; a partial match needs a
                     # distinctive word so generic phrases are not picked up
                     # a partial phrase starts and ends on the target's own words, with no conjunction
