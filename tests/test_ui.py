@@ -276,10 +276,15 @@ def test_ui_server_csp_download_header_env_mode_and_bad_headers(tmp_path, monkey
 
 def test_command_args_accepts_max_pages_and_resume():
     assert server.command_args("run", "example.pl", {
-        "max_pages": "25", "resume": True, "incremental": True, "follow_links": True, "max_depth": "3"
+        "max_pages": "25", "resume": True, "incremental": True, "follow_links": True, "max_depth": "3", "render_js": "auto"
     }) == [
-        "run", "--domain", "example.pl", "--max-pages", "25", "--resume", "--incremental", "--follow-links", "--max-depth", "3"
+        "run", "--domain", "example.pl", "--max-pages", "25", "--resume", "--incremental", "--follow-links", "--max-depth", "3", "--render-js", "auto"
     ]
+    assert server.command_args("verify", "example.pl", {"render_js": "always"}) == [
+        "verify", "--domain", "example.pl", "--render-js", "always"
+    ]
+    with pytest.raises(server.Problem):
+        server.command_args("run", "example.pl", {"render_js": "invalid"})
 
 
 def test_idn_domains_normalize_to_punycode():

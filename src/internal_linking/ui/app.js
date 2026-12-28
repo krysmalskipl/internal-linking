@@ -135,9 +135,9 @@ const upload = `<div class="row"><label class="btn" for="upload">Upload a file�
   <input id="upload" type="file" accept=".csv,.txt,.md" hidden><span class="muted small">keyword lists, URL lists, link lists, Search Console exports (.csv, .txt, .md)</span></div>`;
 
 // options most runs never change sit under Advanced; its summary counts the changed ones, so none applies unseen
-const ADVANCED = { run: ["sources", "targets", "sources_file", "targets_file", "keywords", "no_crawl", "incremental", "resume", "follow_links", "max_depth", "no_embeddings", "dry_run",
+const ADVANCED = { run: ["sources", "targets", "sources_file", "targets_file", "keywords", "no_crawl", "incremental", "resume", "follow_links", "max_depth", "render_js", "no_embeddings", "dry_run",
   "no_link_check", "fanout", "semantic", "gsc", "fanout_pages", "fanout_pages_file", "fanout_max", "max_links", "max_pages", "delay", "workers"],
-  verify: ["delay"], label: ["port"] };
+  verify: ["delay", "render_js"], label: ["port"] };
 const opened = {};            // command → Advanced opened or closed by hand
 const changed = cmd => ADVANCED[cmd].filter(n => ![undefined, "", false].includes(((forms[current] || {})[cmd] || {})[n])).length;
 const changedText = n => n ? ` · ${n} changed` : "";
@@ -167,6 +167,7 @@ function runTab(el, p) {
       ${check("run", "incremental", "Incremental crawl", crawled ? "reuse unchanged pages via sitemap lastmod and ETag / Last-Modified (304)" : "needs an existing crawl first", !crawled)}
       ${check("run", "resume", "Resume interrupted crawl", partial ? "continue from pages.partial.jsonl" : "no interrupted crawl saved", !partial)}
       ${check("run", "follow_links", "Crawl by following links", "start at the homepage instead of using a sitemap (automatic if no sitemap exists)")}
+      ${pick("run", "render_js", "JS / SPA rendering (Playwright)", "needs internal-linking[js] and playwright install chromium", [["auto", "auto - render JS shells only"], ["always", "always - render every page"]], "off - static HTML only")}
       ${check("run", "no_embeddings", "Skip embeddings", "no similarity, no topic map")}
       ${check("run", "dry_run", "Dry run", "count pairs and estimate the cost, no decision calls")}
       ${check("run", "no_link_check", "Skip the broken-link check", "links in the content to pages outside the crawl are not requested")}
@@ -205,7 +206,8 @@ function verifyTab(el, p) {
       ${pick("verify", "links", "Which links", "", [["latest", "the newest list downloaded from the report (~/Downloads)"], ...lists], "the last run's links-for-agent.md")}
     </div>${upload}
     ${advanced("verify", `<div class="grid">
-      ${field("verify", "delay", "Seconds between requests", "default 0.5", 'type="number" step="0.1" min="0" placeholder="0.5"')}</div>`)}
+      ${field("verify", "delay", "Seconds between requests", "default 0.5", 'type="number" step="0.1" min="0" placeholder="0.5"')}
+      ${pick("verify", "render_js", "JS / SPA rendering (Playwright)", "for client-rendered previews or live SPAs", [["auto", "auto - render JS shells only"], ["always", "always - render every page"]], "off - static HTML only")}</div>`)}
     <div class="row"><button class="btn primary" data-start="verify">Verify</button></div></div>
     <div id="job"></div><div id="results"></div>`;
   renderJob();
