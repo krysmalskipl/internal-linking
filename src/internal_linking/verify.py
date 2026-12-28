@@ -17,9 +17,9 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import agent
+from . import agent, render
 from .common import bare_host, data_dir, norm_url, read_csv, write_csv
-from .crawl import ROBOTS_AGENT, extract, fetch, load_robots
+from .crawl import ROBOTS_AGENT, UA, extract, fetch, load_robots
 
 FIELDS = ["status", "source_url", "anchor", "target_url", "found_text", "note", "checked", "where"]
 PROBLEMS = ["missing", "other_text", "other_place", "outside_content", "target_error", "page_error"]
@@ -138,8 +138,13 @@ def links_path(arg: str | None, domain: str, ddir: Path) -> Path:
     return Path(arg).expanduser()
 
 
-def verify(domain: str, links_path_arg: str | None = None, base_url: str | None = None, delay: float = 0.5) -> list[dict]:
+def verify(domain: str, links_path_arg: str | None = None, base_url: str | None = None,
+           delay: float = 0.5, render_js: str = "off") -> list[dict]:
     """Fetches the pages that should have links (live, or from base_url) and checks every link."""
+    if render_js not in render.RENDER_MODES:
+        raise RuntimeError(f"--render-js must be one of: {', '.join(render.RENDER_MODES)}")
+    if render_js != "off":
+        render.check_available()
     ddir = data_dir(domain)
     source = links_path(links_path_arg, domain, ddir)
     print(f"links from {source}")
@@ -154,19 +159,24 @@ def verify(domain: str, links_path_arg: str | None = None, base_url: str | None 
     pages: dict[str, dict | None] = {}
     sources = list(dict.fromkeys(link["source_url"] for link in links))
     print(f"checking {len(links)} links on {len(sources)} pages ({base or live})...")
-    for url in sources:
-        if robots and not robots.can_fetch(ROBOTS_AGENT, url):
-            print(f"  ! {url}: disallowed by robots.txt")
-            pages[norm_url(url)] = None
-            continue
-        r = fetch(local(url))
-        time.sleep(delay)
-        if r is None or r.status_code != 200:
-            pages[norm_url(url)] = None
-            continue
-        # a local preview may write absolute links with its own host: read them as the live site's
-        html = r.text.replace(base + "/", live + "/") if base else r.text
-        pages[norm_url(url)] = extract(url, html, domain)
+    with render.Renderer(user_agent=UA) as renderer:
+        for url in sources:
+            if robots and not robots.can_fetch(ROBOTS_AGENT, url):
+                print(f"  ! {url}: disallowed by robots.txt")
+                pages[norm_url(url)] = None
+                continue
+            target_fetch = local(url)
+            r = fetch(target_fetch)
+            time.sleep(delay)
+            if r is None or r.status_code != 200:
+                pages[norm_url(url)] = None
+                continue
+            raw_html = r.text
+            if render_js == "always" or (render_js == "auto" and render.looks_like_js_shell(raw_html)):
+                raw_html, _, _ = renderer.render(target_fetch)
+            # a local preview may write absolute links with its own host: read them as the live site's
+            html = raw_html.replace(base + "/", live + "/") if base else raw_html
+            pages[norm_url(url)] = extract(url, html, domain)
     results = check_pages(links, pages, base or "live")
 
     targets: dict[str, str] = {}  # target → what is wrong with it ("" = loads)
@@ -199,7 +209,8 @@ def verify_command(args) -> None:
     from . import report  # report reads verify.csv for its Verification tab
 
     try:
-        results = verify(args.domain, args.links, args.base_url, args.delay)
+        results = verify(args.domain, args.links, args.base_url, args.delay,
+                         render_js=getattr(args, "render_js", "off"))
     except RuntimeError as e:
         print(f"! {e}")
         sys.exit(2)
@@ -222,4 +233,6 @@ def add_parser(sub) -> None:
                                    "report to ~/Downloads (default: data/<domain>/links-for-agent.md)")
     p.add_argument("--base-url", help="check a local preview instead of the live site, e.g. http://localhost:4321")
     p.add_argument("--delay", type=float, default=0.5, help="seconds between requests")
+    p.add_argument("--render-js", nargs="?", const="always", default="off", choices=render.RENDER_MODES,
+                   help="render JS/SPA pages with Playwright: off (default), auto (JS shells only), or always")
     p.set_defaults(func=verify_command)
