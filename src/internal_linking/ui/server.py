@@ -55,13 +55,14 @@ OPTIONS = {
             "sitemap": ("--sitemap", "url"), "delay": ("--delay", "float"), "workers": ("--workers", "int"),
             "max_pages": ("--max-pages", "int"), "resume": ("--resume", "flag"),
             "incremental": ("--incremental", "flag"), "follow_links": ("--follow-links", "flag"),
-            "max_depth": ("--max-depth", "int"),
+            "max_depth": ("--max-depth", "int"), "render_js": ("--render-js", "render_js"),
             "no_link_check": ("--no-link-check", "flag"), "fanout": ("--fanout", "flag"), "semantic": ("--semantic", "flag"), "gsc": ("--gsc", "input"),
             "fanout_pages": ("--fanout-pages", "regex"), "fanout_pages_file": ("--fanout-pages-file", "input"),
             "fanout_max": ("--fanout-max", "int")},
     "embed": {"workers": ("--workers", "int")},
     "report": {"max_links": ("--max-links", "int")},
-    "verify": {"base_url": ("--base-url", "url"), "links": ("--links", "links"), "delay": ("--delay", "float")},
+    "verify": {"base_url": ("--base-url", "url"), "links": ("--links", "links"), "delay": ("--delay", "float"),
+               "render_js": ("--render-js", "render_js")},
     "sample": {"n": ("--n", "int"), "anchor_type": ("--anchor-type", "match")},
     "evaluate": {"target_precision": ("--target-precision", "float"), "write_config": ("--write-config", "flag")},
     "label": {"port": ("--port", "int")},
@@ -74,6 +75,7 @@ CONFIG_FIELDS = {"score_min": ("float", 0, 1), "context_min": ("float", 0, 1), "
                  "fanout_answer_min": ("float", 0, 1), "fanout_merge_min": ("float", 0, 1), "semantic_min": ("float", 0, 1),
                  "meaning_score_min": ("float", 0, 1), "orphan_boost": ("float", 0, 0.5), "anchor_pick_min": ("float", 0, 1)}
 MATCH_TYPES = {"exact", "partial", "fanout", "semantic"}
+RENDER_MODES = {"off", "auto", "always"}
 
 
 class Problem(Exception):
@@ -274,6 +276,8 @@ def command_args(command: str, domain: str, options: dict) -> list[str]:
             raise Problem(f"{name}: a number")
         if kind == "match" and value not in MATCH_TYPES:
             raise Problem(f"{name}: one of {', '.join(sorted(MATCH_TYPES))}")
+        if kind == "render_js" and value not in RENDER_MODES:
+            raise Problem(f"{name}: one of {', '.join(sorted(RENDER_MODES))}")
         if kind == "url" and not re.fullmatch(r"https?://[^\s\"'<>]+", value):
             raise Problem(f"{name}: an http(s) address")
         if kind == "regex":

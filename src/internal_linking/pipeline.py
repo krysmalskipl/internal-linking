@@ -18,7 +18,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import agent, broken, embeddings, fanout, verify
+from . import agent, broken, embeddings, fanout, render, verify
 from . import keywords as kw
 from .anchors import NO_LINK_BLOCKS, AnchorFinder, content_words, detect_lang, text_keys, word_key
 from .common import (Progress, append_jsonl, atomic_write_text, clean_title, data_dir, is_archive, norm_url, now, parallel, read_jsonl,
@@ -382,6 +382,9 @@ def process(domain: str, args, cfg: dict) -> dict:
         max_depth = getattr(args, "max_depth", DEFAULT_MAX_DEPTH)
         if max_depth != DEFAULT_MAX_DEPTH:
             crawl_kw["max_depth"] = max_depth
+        render_js = getattr(args, "render_js", "off")
+        if render_js != "off":
+            crawl_kw["render_js"] = render_js
         crawl(domain, args.sitemap, args.delay, **crawl_kw)
     pages = read_jsonl(ddir / "pages.jsonl")
     if not pages or "blocks" not in pages[0]:
@@ -577,6 +580,8 @@ def add_parser(sub) -> None:
                    help="crawl by following internal links from the homepage instead of using a sitemap")
     p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH,
                    help=f"maximum link depth when crawling by links (default {DEFAULT_MAX_DEPTH})")
+    p.add_argument("--render-js", nargs="?", const="always", default="off", choices=render.RENDER_MODES,
+                   help="render JS/SPA pages with Playwright: off (default), auto (JS shells only), or always")
     p.add_argument("--no-link-check", action="store_true",
                    help="do not check links in the content to pages outside the crawl (broken links)")
     p.add_argument("--workers", type=int, default=12, help="parallel decision calls (lower it on 429 errors)")
