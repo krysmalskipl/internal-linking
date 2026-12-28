@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   pytest:
@@ -12,18 +13,31 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.11", "3.12", "3.13"]
-        include:  # one macOS job: GitHub often has no free macOS machine, and the run then fails
-          - os: macos-latest
-            python: "3.13"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/setup-node@v4  # `node --check` on the report and panel scripts
+      - uses: actions/setup-node@v7  # `node --check` on the report and panel scripts
         with:
-          node-version: "22"
+          node-version: "24"
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q
+      - run: internal-linking --version
+
+  macos:
+    # GitHub hosted macOS runners frequently fail to acquire on push/PR; run on demand via Actions tab
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q
       - run: internal-linking --version
