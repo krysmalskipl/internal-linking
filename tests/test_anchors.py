@@ -154,9 +154,9 @@ EEAT = "Wytyczne E-E-A-T: jak budować autorytet"
 
 
 def test_an_acronym_spelled_letter_by_letter_is_one_word(site):
-    assert content_words("Kryteria E-E-A-T") == content_words("Kryteria EEAT") == ["kryteria", "eeat"]
-    assert content_words("Kryteria E\u2011E\u2011A\u2011T") == ["kryteria", "eeat"]  # typographic hyphens too
-    assert content_words("Testy A-B, 2-3 kroki, e-mail, krok-po-kroku") == ["testy", "kroki", "mail"]  # as before
+    assert content_words("Kryteria E-E-A-T") == content_words("Kryteria EEAT") == ["kryterium", "eeat"]
+    assert content_words("Kryteria E\u2011E\u2011A\u2011T") == ["kryterium", "eeat"]  # typographic hyphens too
+    assert content_words("Testy A-B, 2-3 kroki, e-mail, krok-po-kroku") == ["test", "mail"]  # kroki -> krok (filler)
 
 
 def test_an_acronym_only_one_page_is_named_after_is_a_link_text_alone(site):
@@ -186,3 +186,59 @@ def test_non_polish_diacritics_stay_intact_in_words_and_anchors(site):
     ]
     assert find(site, "Odwiedź nasz serwis Škoda w centrum.", "Serwis Škoda") == ("serwis Škoda", "exact")
     assert find(site, "Planujesz podróż do München jesienią?", "Podróż do München") == ("podróż do München", "exact")
+
+
+def test_polish_stem_alternations_and_short_words_match(site):
+    from internal_linking.lemma import lemmatize
+
+    for forms in (
+        ("pies", "psa", "psów"),
+        ("dzień", "dnia", "dni"),
+        ("ręka", "ręce", "rąk"),
+        ("błąd", "błędy", "błędów"),
+        ("światło", "świetle"),
+        ("węgiel", "węgla"),
+        ("dom", "domu", "domów", "domach"),
+        ("bot", "boty", "botów"),
+        ("cena", "ceny", "cenach"),
+        ("okno", "oknem", "okien"),
+        ("las", "lesie"),
+        ("praga", "pradze"),
+    ):
+        lemmas = {lemmatize(w, "pl") for w in forms}
+        assert len(lemmas) == 1, (forms, lemmas)
+
+    assert find(site, "Przeczytaj nasz poradnik o opiece psa i codziennej diecie.", "Opieka pies") == ("opiece psa", "exact")
+    assert find(site, "Wykonujemy instalacje w domach od lat.", "Instalacje dom") == ("instalacje w domach", "exact")
+    assert find(site, "Unikaj błędów konfiguracji na produkcji.", "Błąd konfiguracji") == ("błędów konfiguracji", "exact")
+    assert find(site, "Wykonujemy remonty w Pradze szybko.", "Remonty Praga") == ("remonty w Pradze", "exact")
+
+
+def test_english_irregular_and_short_inflections_match():
+    pages = [{"url": f"https://example.com/{i}/", "title": t, "h1": t, "lang": "en",
+              "text": "Practical advice for homeowners and businesses across regions. " * 30}
+             for i, t in enumerate(["Home", "City transport", "Child safety", "Tax planning", "Kitchen knives"])]
+    finder = AnchorFinder(pages)
+    assert finder.find("Modern cities improve transport networks every year.", "Home",
+                       "City transport", "", "https://example.com/1/", "en") is None
+    assert finder.find("Public transport in large cities is growing fast.", "Home",
+                       "Large city transport", "", "https://example.com/1/", "en") == ("transport in large cities", "exact")
+    assert finder.find("Explore city guides for major cities.", "Home",
+                       "Major city", "", "https://example.com/1/", "en") == ("major cities", "exact")
+    assert finder.find("We teach children safety basics at school.", "Home",
+                       "Child safety", "", "https://example.com/2/", "en") == ("children safety", "exact")
+    assert finder.find("Annual planning of taxes saves money.", "Home",
+                       "Tax planning", "", "https://example.com/3/", "en") == ("planning of taxes", "exact")
+    assert finder.find("Sharpening kitchen knife blades properly.", "Home",
+                       "Kitchen knives", "", "https://example.com/4/", "en") == ("kitchen knife", "exact")
+
+
+def test_distinct_dictionary_lemmas_and_polish_verbs_do_not_false_match(site):
+    from internal_linking.lemma import lemmatize
+
+    assert not same_word(lemmatize("wyszukiwania", "pl"), lemmatize("wyszukiwarkach", "pl"), "pl")
+    assert not same_word(lemmatize("blokuje", "pl"), lemmatize("blokad", "pl"), "pl")
+    assert not same_word(lemmatize("konto", "pl"), lemmatize("kontra", "pl"), "pl")
+    assert same_word(lemmatize("indeksowania", "pl"), lemmatize("indeksowanie", "pl"), "pl")
+    assert same_word(lemmatize("linki", "pl"), lemmatize("linków", "pl"), "pl")
+    assert same_word(lemmatize("wytyczne", "pl"), lemmatize("wytycznych", "pl"), "pl")

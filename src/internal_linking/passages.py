@@ -17,10 +17,11 @@ from pathlib import Path
 import numpy as np
 
 from . import embeddings
-from .anchors import (CLOSERS, CONJUNCTIONS, MAX_GAP, OPENERS, PUNCT, SENTENCE_END, fold, is_filler, other_parts,
+from .anchors import (CLOSERS, CONJUNCTIONS, MAX_GAP, OPENERS, PUNCT, SENTENCE_END, is_filler, other_parts,
                       same_word, words)
 from .crawl import LINK_MARK
 from .jev import pairs
+from .lemma import PL_NOUNS_C, lemmatize
 
 PASSAGE_TAGS = {"p", "li", "td", "dd", "blockquote"}
 MIN_WORDS = 8        # shorter blocks (a button label, a one-line list item) answer nothing on their own
@@ -97,10 +98,6 @@ def best_per_page(scores: np.ndarray, page_of: np.ndarray, mask: np.ndarray, k: 
     return out
 
 
-PL_NOUNS_C = {"treść", "część", "sieć", "pamięć", "płeć", "nić", "kość", "maść", "kiść",
-              "pięść", "wieść", "cześć", "złość", "miłość", "radość", "ćwierć", "żółć", "rtęć"}
-
-
 def edge_word(token: str, word: str, lang: str) -> bool:
     """Can a phrase start or end on this word? Not a function word, not a Polish infinitive - a link
     text names a topic, not an action ("rozróżnić naturalne linki" was rejected by hand) - and not a
@@ -121,12 +118,12 @@ def main_word(token: str, lang: str) -> str:
 
 
 def telling_words(text: str, lang: str) -> list[str]:
-    """Folded words that can show two texts share a topic: no function words, and not the "e" of
-    "e-mail", which "e-commerce" has too."""
+    """Lemmatised words that can show two texts share a topic: no function words, and not the "e"
+    of "e-mail", which "e-commerce" has too."""
     out = []
     for token in text.split():
         parts = words(token)
-        out += [fold(w) for w in [w for w in parts if len(w) > 1] or parts if not is_filler(w, lang)]
+        out += [lemmatize(w, lang) for w in [w for w in parts if len(w) > 1] or parts if not is_filler(w, lang)]
     return out
 
 
