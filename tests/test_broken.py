@@ -186,3 +186,12 @@ def test_a_broken_link_named_by_an_acronym_gets_its_page():
     titles = [p["title"] for p in pages]
     assert broken.suggest("sygnały E-E-A-T", "example.pl/blog/stary-wpis/", pages, titles, "pl") == 0
     assert broken.suggest("tutaj", "example.pl/blog/e-e-a-t/", pages, titles, "pl") == 0
+
+
+def test_parallel_broken_link_checks_cache_every_url(tmp_path, monkeypatch):
+    urls = {f"https://example.pl/old-{i}/" for i in range(8)}
+    calls = answers(monkeypatch, 404)
+    res = broken.statuses(urls, tmp_path, delay=0.0, workers=4)
+    assert set(res) == urls and len(calls) == 8
+    assert all(r["status"] == 404 for r in res.values())
+    assert len(read_jsonl(tmp_path / broken.CACHE)) == 8

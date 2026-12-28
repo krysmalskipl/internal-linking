@@ -29,6 +29,7 @@ NUMERIC = {"score": "sc", "jev_context": "cx", "jev_anchor": "an", "jev_value": 
            "similarity": "si", "passage_similarity": "ps"}
 GRAPH_LIB = Path(__file__).with_name("vendor") / "force-graph.min.js"
 NO_LIMIT = 31  # the "links to one page" slider's last stop
+MAX_REPORT_ROWS = 10_000  # keep report.html fast on huge sites; all rows remain in recommendations.csv
 
 
 def _num(value) -> float | None:
@@ -119,12 +120,27 @@ def link_graph(pages: list[dict], vectors: dict[str, np.ndarray]) -> dict:
     return {"nodes": nodes, "links": links, "near": near}
 
 
+def _select_report_rows(rows: list[dict], limit: int = MAX_REPORT_ROWS) -> tuple[list[dict], int]:
+    """Keeps every accepted row plus the highest-scoring rejected rows up to `limit`, so report.html
+    stays fast on very large sites while preserving accepted parity and live slider tuning."""
+    if len(rows) <= limit:
+        return rows, 0
+    accepted = [r for r in rows if r.get("decision") == "accept"]
+    rejected = [r for r in rows if r.get("decision") != "accept"]
+    budget = max(0, limit - len(accepted))
+    rejected.sort(key=lambda r: -(_num(r.get("score")) if _num(r.get("score")) is not None else -1.0))
+    kept_rejected = rejected[:budget]
+    return accepted + kept_rejected, len(rejected) - len(kept_rejected)
+
+
 def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links: int,
                  stats: dict | None = None, pages: list[dict] | None = None,
-                 vectors: dict[str, np.ndarray] | None = None) -> None:
+                 vectors: dict[str, np.ndarray] | None = None,
+                 max_rows: int = MAX_REPORT_ROWS) -> None:
     vectors = vectors or {}
     run = json.loads((path.parent / "run.json").read_text(encoding="utf-8")) if (path.parent / "run.json").exists() else {}
     embeddings.add_similarity(rows, vectors)  # also fills it in for results saved before embeddings
+    shown_rows, omitted_rejected = _select_report_rows(rows, max_rows)
     model, dims = embeddings.settings()
     payload = {
         "domain": domain,
@@ -146,7 +162,8 @@ def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links
                     "f": v.get("found_text", ""), "n": v.get("note", ""), "c": v.get("checked", ""), "w": v.get("where", "")}
                    for v in verify.load(path.parent)],
         "version": agent.__version__,
-        "rows": [_compact(r) for r in rows],
+        "rows": [_compact(r) for r in shown_rows],
+        "omitted_rejected": omitted_rejected,
         "pages": page_summary(pages, cfg) if pages else {},
         "graph": link_graph(pages, vectors) if pages else {"nodes": [], "links": [], "near": []},
         "fanout": fanout.load(path.parent),
@@ -674,7 +691,10 @@ function render() {
   } else {
     const rej = rows.filter(r => r._why && !S.hidden[r._why]);
     const counts = rows.filter(r => r._why).reduce((o, r) => (o[r._why] = (o[r._why] || 0) + 1, o), {});
-    v.innerHTML = `<div class="chips">` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([w, n]) =>
+    const omittedNote = D.omitted_rejected
+      ? `<p class="muted">${D.omitted_rejected} lowest-scoring rejected pairs omitted from report.html to keep the file fast - every pair is in <code>recommendations.csv</code>.</p>`
+      : "";
+    v.innerHTML = omittedNote + `<div class="chips">` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([w, n]) =>
         `<span class="chip ${S.hidden[w] ? "" : "on"}" data-reason="${w}" title="${esc(REASONS[w] || w)}">${esc(w)} · ${n}</span>`).join("") +
       `</div><section class="group">` + (rej.length ? rej.slice(0, shown * 5).map(r =>
         `<div class="rej"><div>${esc(path(r.s))} · <b>“${esc(r.a)}”</b> → <a href="${safeHref(r.t)}" target="_blank" rel="noopener">${esc(path(r.t))}</a>

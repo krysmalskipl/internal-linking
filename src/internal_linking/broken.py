@@ -15,7 +15,9 @@ the same pair is dropped.
 Results: broken_links.csv, the report's "Broken links" tab and a section in links-for-agent.md.
 """
 import re
+import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,8 +25,8 @@ from urllib.parse import urlsplit
 import requests
 
 from .anchors import content_words, same_word
-from .common import append_jsonl, norm_url, now, read_jsonl, write_csv
-from .crawl import session
+from .common import append_jsonl, norm_url, now, parallel, read_jsonl, write_csv
+from .crawl import UA, session
 from .jev.client import short_error
 
 FILES = re.compile(r"\.(pdf|jpe?g|png|gif|webp|avif|svg|zip|rar|docx?|xlsx?|pptx?|mp4|mp3|webm|xml|txt)$", re.I)
@@ -70,7 +72,42 @@ def says_not_found(url: str, html: str) -> bool:
     return bool(NOT_FOUND.search(head)) and (not ABOUT_404.search(urlsplit(url).path) or bool(NOINDEX.search(head)))
 
 
-def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
+_ORIG_GET = session.get
+_local = threading.local()
+MAX_WORKERS = 6
+
+
+def _get(url: str):
+    if session.get is not _ORIG_GET:
+        return session.get(url, timeout=20, allow_redirects=True)
+    s = getattr(_local, "session", None)
+    if s is None:
+        s = requests.Session()
+        s.headers["User-Agent"] = UA
+        _local.session = s
+    return s.get(url, timeout=20, allow_redirects=True)
+
+
+class _RateLimiter:
+    """Spaces request starts by `delay` seconds across worker threads without serialising slow responses."""
+
+    def __init__(self, delay: float):
+        self.delay = max(0.0, delay)
+        self.lock = threading.Lock()
+        self.next_at = 0.0
+
+    def wait(self) -> None:
+        if self.delay <= 0:
+            return
+        with self.lock:
+            t = time.monotonic()
+            sleep_for = max(0.0, self.next_at - t)
+            self.next_at = max(t, self.next_at) + self.delay
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+
+
+def statuses(urls: set[str], ddir: Path, delay: float = 0.5, workers: int = 4) -> dict[str, dict]:
     """Address → {status, final}: from the cache when checked within a week, else one GET each."""
     from .crawl import apply_charset
 
@@ -88,19 +125,36 @@ def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
     todo = sorted(u for u in urls if u not in cache or not is_fresh(cache[u]))
     if todo:
         print(f"checking {len(todo)} links to pages outside the crawl ({len(urls) - len(todo)} checked this week)...")
-    for n, u in enumerate(todo, 1):
+
+    limiter = _RateLimiter(delay)
+
+    def check_one(u: str) -> dict | None:
+        limiter.wait()
         try:
-            r = session.get(u, timeout=20, allow_redirects=True)
+            r = _get(u)
             apply_charset(r)
             soft = r.status_code == 200 and says_not_found(u, r.text)
-            row = {"url": u, "status": "soft 404" if soft else r.status_code, "final": norm_url(r.url), "checked": now()}
+            return {"url": u, "status": "soft 404" if soft else r.status_code, "final": norm_url(r.url), "checked": now()}
         except requests.RequestException as e:
             print(f"  ! {u}: {short_error(e)}")
-            continue
-        append_jsonl(ddir / CACHE, row)
-        cache[u] = row
-        if n < len(todo):
-            time.sleep(delay)
+            return None
+
+    n_workers = max(1, min(workers, MAX_WORKERS, len(todo))) if todo else 1
+    if n_workers == 1:
+        for u in todo:
+            row = check_one(u)
+            if row is not None:
+                append_jsonl(ddir / CACHE, row)
+                cache[u] = row
+    else:
+        with closing(parallel(check_one, todo, n_workers)) as results:
+            for u, row, err in results:
+                if err is not None:
+                    print(f"  ! {u}: {short_error(err)}")
+                    continue
+                if row is not None:
+                    append_jsonl(ddir / CACHE, row)
+                    cache[u] = row
     return {u: cache[u] for u in urls if u in cache}
 
 
@@ -129,7 +183,7 @@ def suggest(link_text: str, href: str, pages: list[dict], titles: list[str], lan
     return best
 
 
-def find(site: dict, ddir: Path, delay: float = 0.5) -> list[dict]:
+def find(site: dict, ddir: Path, delay: float = 0.5, workers: int = 4) -> list[dict]:
     """Broken links in the content of the crawled pages, each with its likely intended page."""
     from .jev.pairs import context
 
@@ -137,7 +191,7 @@ def find(site: dict, ddir: Path, delay: float = 0.5) -> list[dict]:
     links = unknown_links(pages)
     if not links:
         return []
-    status = statuses({x["url"] for x in links}, ddir, delay)
+    status = statuses({x["url"] for x in links}, ddir, delay, workers=workers)
     crawled = {norm_url(p["url"]) for p in pages}
     out = []
     for x in links:

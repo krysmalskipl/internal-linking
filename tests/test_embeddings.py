@@ -163,7 +163,7 @@ def test_run_adds_similarity_and_the_graph_without_network(site, tmp_path, api, 
     assert result["links"] > 0
     rows = read_csv(ddir / "recommendations.csv")
     assert rows and all(0 < float(r["similarity"]) <= 1 for r in rows)
-    assert len(read_jsonl(ddir / "embeddings.jsonl")) == len(site)
+    assert embeddings.cached_count(ddir / embeddings.CACHE_DB) == len(site)
     assert '"graph": {"nodes": [{"u": "https://example.pl/"' in (ddir / "report.html").read_text(encoding="utf-8")
 
 
@@ -191,10 +191,10 @@ def test_embed_command_embeds_saved_pages_and_rebuilds_the_report(site, tmp_path
     write_jsonl(ddir / "pages.jsonl", site)
     monkeypatch.setattr(pairs, "judge", fake_judge)
     pipeline.process("example.pl", run_args(no_embeddings=True), load_config())
-    assert not (ddir / "embeddings.jsonl").exists()
+    assert not (ddir / embeddings.CACHE_DB).exists()
 
     embeddings.embed_command(types.SimpleNamespace(domain=["example.pl"], workers=2, max_links=None, config=None))
-    assert len(read_jsonl(ddir / "embeddings.jsonl")) == len(site)
+    assert embeddings.cached_count(ddir / embeddings.CACHE_DB) == len(site)
     html = (ddir / "report.html").read_text(encoding="utf-8")
     data = json.loads(html.split('<script type="application/json" id="data">')[1].split("</script>")[0])
     assert data["rows"] and all(r["si"] is not None for r in data["rows"])  # results saved before embeddings
@@ -214,3 +214,47 @@ def test_report_script_is_valid_javascript(tmp_path):
     (tmp_path / "report.js").write_text(scripts[-1], encoding="utf-8")  # the report's own code (not the library)
     check = subprocess.run(["node", "--check", str(tmp_path / "report.js")], capture_output=True, text=True, encoding="utf-8")
     assert check.returncode == 0, check.stderr
+
+
+def test_legacy_jsonl_embeddings_migrate_automatically_into_sqlite(tmp_path, api):
+    pages = [page("https://example.pl/a/", "A", "tekst jeden"), page("https://example.pl/b/", "B", "tekst dwa")]
+    model, dims = embeddings.settings()
+    legacy = tmp_path / "embeddings.jsonl"
+    v1 = unit(np.arange(1, dims + 1, dtype=np.float32)).tolist()
+    v2 = unit(np.arange(dims, 0, -1, dtype=np.float32)).tolist()
+    write_jsonl(legacy, [
+        {"key": embeddings.cache_key(embeddings.page_text(pages[0]), model, dims), "url": pages[0]["url"], "model": model, "vector": v1},
+        {"key": embeddings.cache_key(embeddings.page_text(pages[1]), model, dims), "url": pages[1]["url"], "model": model, "vector": v2},
+    ])
+    assert embeddings.count_new(pages, tmp_path) == 0
+    vectors, cost = embeddings.embed_pages(pages, tmp_path)
+    assert not api and cost == 0.0 and len(vectors) == 2
+    assert (tmp_path / embeddings.CACHE_DB).exists()
+    assert vectors[pages[0]["url"]][:4].tolist() == pytest.approx(v1[:4], abs=1e-5)
+
+
+def test_topic_map_uses_fast_pca_above_tsne_threshold(monkeypatch):
+    rng = np.random.default_rng(1)
+    m = np.stack([unit(rng.normal(size=32)) for _ in range(25)])
+    monkeypatch.setattr(embeddings, "TSNE_MAX_PAGES", 15)
+    xy = embeddings.topic_map(m)
+    assert xy.shape == (25, 2) and np.abs(xy).max() == pytest.approx(1)
+
+
+def test_report_caps_lowest_scoring_rejected_rows_while_keeping_all_accepted(tmp_path):
+    rows = [
+        {"decision": "accept", "source_url": "https://example.pl/a/", "target_url": "https://example.pl/b/",
+         "anchor": "good 1", "score": 0.96},
+        {"decision": "accept", "source_url": "https://example.pl/a/", "target_url": "https://example.pl/c/",
+         "anchor": "good 2", "score": 0.95},
+    ] + [
+        {"decision": "reject", "source_url": "https://example.pl/a/", "target_url": f"https://example.pl/r{i}/",
+         "anchor": f"rej {i}", "score": round(0.1 * i, 2)}
+        for i in range(1, 9)
+    ]
+    out = tmp_path / "report.html"
+    write_report(out, "example.pl", rows, load_config(), 3, max_rows=5)
+    data = json.loads(out.read_text(encoding="utf-8").split('<script type="application/json" id="data">')[1].split("</script>")[0])
+    assert len(data["rows"]) == 5 and data["omitted_rejected"] == 5
+    anchors_kept = {r["a"] for r in data["rows"]}
+    assert {"good 1", "good 2", "rej 8", "rej 7", "rej 6"} == anchors_kept
