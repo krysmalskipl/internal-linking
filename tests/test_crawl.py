@@ -245,3 +245,130 @@ def test_crawl_respects_x_robots_tag_max_pages_and_resume(tmp_path, monkeypatch)
     ]
     assert "https://example.pl/p1/" not in fetched and "https://example.pl/p2/" not in fetched
     assert not partial.exists()
+
+
+def test_incremental_crawl_reuses_by_lastmod_and_304_and_updates_changed(tmp_path, monkeypatch):
+    sitemap_v1 = (
+        '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<url><loc>https://example.pl/p1/</loc><lastmod>2026-10-01</lastmod></url>'
+        '<url><loc>https://example.pl/p2/</loc></url>'
+        '<url><loc>https://example.pl/p3/</loc></url></urlset>'
+    )
+    sitemap_v2 = (
+        '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<url><loc>https://example.pl/p1/</loc><lastmod>2026-10-01</lastmod></url>'
+        '<url><loc>https://example.pl/p2/</loc></url>'
+        '<url><loc>https://example.pl/p3/</loc></url>'
+        '<url><loc>https://example.pl/p4/</loc><lastmod>2026-12-01</lastmod></url></urlset>'
+    )
+    html = lambda title, body: f'<html lang="pl"><head><title>{title}</title></head><body><main><p>{body}</p></main></body></html>'
+    state = {"v": 1, "calls": []}
+
+    def fake(url, headers=None):
+        state["calls"].append((url, dict(headers or {})))
+        if url.endswith("robots.txt"):
+            return types.SimpleNamespace(ok=True, status_code=200, text="", content=b"", url=url, headers={"content-type": "text/plain"})
+        if url.endswith("sitemap.xml"):
+            sm = sitemap_v1 if state["v"] == 1 else sitemap_v2
+            return types.SimpleNamespace(ok=True, status_code=200, text=sm, content=sm.encode(), url=url, headers={"content-type": "application/xml"})
+        if url.endswith("/p2/") and (headers or {}).get("If-None-Match") == '"etag-p2"' and (headers or {}).get("If-Modified-Since") == "Mon, 01 Oct 2026 00:00:00 GMT":
+            return types.SimpleNamespace(ok=False, status_code=304, text="", content=b"", url=url, headers={})
+        if url.endswith("/p3/") and state["v"] == 2:
+            body = html("Strona 3 nowa", "Zaktualizowana treść trzeciej strony.")
+            return types.SimpleNamespace(ok=True, status_code=200, text=body, content=body.encode(), url=url,
+                                         headers={"content-type": "text/html", "etag": '"etag-p3-v2"'})
+        slug = url.rstrip("/").split("/")[-1]
+        body = html(f"Strona {slug}", f"Treść strony {slug}.")
+        hdrs = {"content-type": "text/html"}
+        if slug == "p2":
+            hdrs.update({"etag": '"etag-p2"', "last-modified": "Mon, 01 Oct 2026 00:00:00 GMT"})
+        elif slug == "p3":
+            hdrs["etag"] = '"etag-p3-v1"'
+        return types.SimpleNamespace(ok=True, status_code=200, text=body, content=body.encode(), url=url, headers=hdrs)
+
+    set_data_root(tmp_path)
+    monkeypatch.setattr(crawl_mod, "reachable", lambda base: base)
+    monkeypatch.setattr(crawl_mod, "fetch", fake)
+    monkeypatch.setattr(crawl_mod.time, "sleep", lambda s: None)
+
+    first = crawl_mod.crawl("example.pl")
+    assert [p["url"] for p in first] == ["https://example.pl/p1/", "https://example.pl/p2/", "https://example.pl/p3/"]
+    assert first[0]["lastmod"] == "2026-10-01" and first[1]["etag"] == '"etag-p2"'
+
+    state["v"] = 2
+    state["calls"].clear()
+    second = crawl_mod.crawl("example.pl", incremental=True)
+    by_url = {p["url"]: p for p in second}
+    assert set(by_url) == {"https://example.pl/p1/", "https://example.pl/p2/", "https://example.pl/p3/", "https://example.pl/p4/"}
+    called_urls = [u for u, _ in state["calls"]]
+    assert "https://example.pl/p1/" not in called_urls  # reused via unchanged lastmod without HTTP request
+    assert by_url["https://example.pl/p2/"]["text"] == "Treść strony p2."  # reused via 304
+    assert "Zaktualizowana treść" in by_url["https://example.pl/p3/"]["text"]  # refreshed on 200
+    assert by_url["https://example.pl/p4/"]["lastmod"] == "2026-12-01"
+
+
+def test_crawl_falls_back_to_following_links_when_no_sitemap_exists(tmp_path, monkeypatch):
+    site_html = {
+        "https://example.pl/": (
+            '<html lang="pl"><head><title>Start</title></head><body><main><p>Strona główna '
+            '<a href="/o-nas/">O nas</a> <a href="/blog/">Blog</a> <a href="/prywatne/">Prywatne</a> '
+            '<a href="/plik.pdf">PDF</a> <a href="/blog/?sort=asc">Sort</a> '
+            '<a href="https://zewnetrzna.pl/">Inna</a></p></main></body></html>'
+        ),
+        "https://example.pl/o-nas/": (
+            '<html lang="pl"><head><title>O nas</title></head><body><main><p>Informacje o firmie.</p></main></body></html>'
+        ),
+        "https://example.pl/blog/": (
+            '<html lang="pl"><head><title>Blog</title><meta name="robots" content="noindex, follow"></head>'
+            '<body><main><p>Lista wpisów: <a href="/blog/wpis/">Wpis</a></p></main></body></html>'
+        ),
+        "https://example.pl/blog/wpis/": (
+            '<html lang="pl"><head><title>Wpis</title></head><body><main>'
+            '<p>Treść wpisu i <a href="/blog/gleboki/">głębsza strona</a>.</p></main></body></html>'
+        ),
+        "https://example.pl/blog/gleboki/": (
+            '<html lang="pl"><head><title>Głęboki</title></head><body><main><p>Za głęboko.</p></main></body></html>'
+        ),
+        "https://example.pl/prywatne/": (
+            '<html lang="pl"><head><title>Prywatne</title></head><body><main><p>Tajne.</p></main></body></html>'
+        ),
+    }
+
+    def fake(url, headers=None):
+        if url.endswith("robots.txt"):
+            txt = "User-agent: *\nDisallow: /prywatne/\n"
+            return types.SimpleNamespace(ok=True, status_code=200, text=txt, content=txt.encode(), url=url, headers={"content-type": "text/plain"})
+        body = site_html.get(url)
+        if body is None:
+            return types.SimpleNamespace(ok=False, status_code=404, text="", content=b"", url=url, headers={})
+        return types.SimpleNamespace(ok=True, status_code=200, text=body, content=body.encode(), url=url,
+                                     headers={"content-type": "text/html", "etag": f'"{url}"'})
+
+    set_data_root(tmp_path)
+    monkeypatch.setattr(crawl_mod, "reachable", lambda base: base)
+    monkeypatch.setattr(crawl_mod, "fetch", fake)
+    monkeypatch.setattr(crawl_mod.time, "sleep", lambda s: None)
+
+    pages = crawl_mod.crawl("example.pl", max_depth=2)
+    # /blog/ is noindex,follow -> not saved, but /blog/wpis/ (depth 2) IS discovered; /blog/gleboki/ (depth 3) is beyond max_depth
+    assert [p["url"] for p in pages] == [
+        "https://example.pl/",
+        "https://example.pl/o-nas/",
+        "https://example.pl/blog/wpis/",
+    ]
+
+    # Incremental link crawl: 304 responses still traverse saved links
+    def fake_304(url, headers=None):
+        if url.endswith("robots.txt"):
+            return fake(url)
+        if (headers or {}).get("If-None-Match") == f'"{url}"':
+            return types.SimpleNamespace(ok=False, status_code=304, text="", content=b"", url=url, headers={})
+        return fake(url)
+
+    monkeypatch.setattr(crawl_mod, "fetch", fake_304)
+    pages_inc = crawl_mod.crawl("example.pl", follow_links=True, incremental=True, max_depth=2)
+    assert [p["url"] for p in pages_inc] == [
+        "https://example.pl/",
+        "https://example.pl/o-nas/",
+        "https://example.pl/blog/wpis/",
+    ]

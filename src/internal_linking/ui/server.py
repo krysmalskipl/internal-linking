@@ -54,6 +54,8 @@ OPTIONS = {
             "targets_file": ("--targets-file", "input"), "keywords": ("--keywords", "input"),
             "sitemap": ("--sitemap", "url"), "delay": ("--delay", "float"), "workers": ("--workers", "int"),
             "max_pages": ("--max-pages", "int"), "resume": ("--resume", "flag"),
+            "incremental": ("--incremental", "flag"), "follow_links": ("--follow-links", "flag"),
+            "max_depth": ("--max-depth", "int"),
             "no_link_check": ("--no-link-check", "flag"), "fanout": ("--fanout", "flag"), "semantic": ("--semantic", "flag"), "gsc": ("--gsc", "input"),
             "fanout_pages": ("--fanout-pages", "regex"), "fanout_pages_file": ("--fanout-pages-file", "input"),
             "fanout_max": ("--fanout-max", "int")},

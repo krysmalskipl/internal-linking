@@ -135,7 +135,7 @@ const upload = `<div class="row"><label class="btn" for="upload">Upload a fileâ€
   <input id="upload" type="file" accept=".csv,.txt,.md" hidden><span class="muted small">keyword lists, URL lists, link lists, Search Console exports (.csv, .txt, .md)</span></div>`;
 
 // options most runs never change sit under Advanced; its summary counts the changed ones, so none applies unseen
-const ADVANCED = { run: ["sources", "targets", "sources_file", "targets_file", "keywords", "no_crawl", "resume", "no_embeddings", "dry_run",
+const ADVANCED = { run: ["sources", "targets", "sources_file", "targets_file", "keywords", "no_crawl", "incremental", "resume", "follow_links", "max_depth", "no_embeddings", "dry_run",
   "no_link_check", "fanout", "semantic", "gsc", "fanout_pages", "fanout_pages_file", "fanout_max", "max_links", "max_pages", "delay", "workers"],
   verify: ["delay"], label: ["port"] };
 const opened = {};            // command â†’ Advanced opened or closed by hand
@@ -164,7 +164,9 @@ function runTab(el, p) {
     </div>${upload}
     <h3>Options</h3><div class="grid">
       ${check("run", "no_crawl", "Reuse the downloaded pages", crawled ? "skip the crawl (faster; no check of the previous links)" : "no pages downloaded yet", !crawled)}
+      ${check("run", "incremental", "Incremental crawl", crawled ? "reuse unchanged pages via sitemap lastmod and ETag / Last-Modified (304)" : "needs an existing crawl first", !crawled)}
       ${check("run", "resume", "Resume interrupted crawl", partial ? "continue from pages.partial.jsonl" : "no interrupted crawl saved", !partial)}
+      ${check("run", "follow_links", "Crawl by following links", "start at the homepage instead of using a sitemap (automatic if no sitemap exists)")}
       ${check("run", "no_embeddings", "Skip embeddings", "no similarity, no topic map")}
       ${check("run", "dry_run", "Dry run", "count pairs and estimate the cost, no decision calls")}
       ${check("run", "no_link_check", "Skip the broken-link check", "links in the content to pages outside the crawl are not requested")}
@@ -181,7 +183,8 @@ function runTab(el, p) {
     </div>
     <h3>Limits and speed</h3><div class="grid">
       ${field("run", "max_links", "New links per page", "default from the thresholds (3)", 'type="number" min="1" max="50" placeholder="3"')}
-      ${field("run", "max_pages", "Max pages to crawl", "empty: all pages in the sitemap", 'type="number" min="1" max="100000" placeholder="all"')}
+      ${field("run", "max_pages", "Max pages to crawl", "empty: all sitemap pages (or 500 when following links)", 'type="number" min="1" max="100000" placeholder="all"')}
+      ${field("run", "max_depth", "Max link depth", "for link-following crawl (default 5)", 'type="number" min="1" max="20" placeholder="5"')}
       ${field("run", "delay", "Seconds between downloads", "default 0.5", 'type="number" step="0.1" min="0" placeholder="0.5"')}
       ${field("run", "workers", "Parallel decision calls", "lower it on 429 errors (default 12)", 'type="number" min="1" max="64" placeholder="12"')}
     </div>`)}
