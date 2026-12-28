@@ -510,7 +510,8 @@ document.addEventListener("change", async e => {
 });
 $("new-domain").addEventListener("submit", e => {
   e.preventDefault();
-  const d = $("new-domain-input").value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+  let d = $("new-domain-input").value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+  try { d = new URL("https://" + d).hostname.replace(/^www\./, ""); } catch (err) {}
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) { toast("Type a domain, e.g. example.com", true); return; }
   if (!proj(d) && !added.includes(d)) added.push(d);
   $("new-domain-input").value = "";

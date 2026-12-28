@@ -278,3 +278,12 @@ def test_command_args_accepts_max_pages_and_resume():
     assert server.command_args("run", "example.pl", {"max_pages": "25", "resume": True}) == [
         "run", "--domain", "example.pl", "--max-pages", "25", "--resume"
     ]
+
+
+def test_idn_domains_normalize_to_punycode():
+    from internal_linking.common import bare_host
+
+    assert bare_host("www.żółć.pl") == "xn--kda4b0koi.pl"
+    assert bare_host("ŻÓŁĆ.PL:443") == "xn--kda4b0koi.pl"
+    assert server.clean_domain("https://www.żółć.pl/") == "xn--kda4b0koi.pl"
+    assert server.clean_domain("żółć.pl") == "xn--kda4b0koi.pl"

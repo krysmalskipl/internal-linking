@@ -84,6 +84,11 @@ class Problem(Exception):
 def clean_domain(value: str) -> str:
     d = re.sub(r"^https?://", "", str(value or "").strip().lower()).strip("/")
     d = d.removeprefix("www.")
+    if any(ord(c) > 127 for c in d):
+        try:
+            d = d.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise Problem(f"not a domain: {value}") from None
     if not DOMAIN.match(d):
         raise Problem(f"not a domain: {value}")
     return d

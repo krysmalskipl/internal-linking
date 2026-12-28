@@ -36,7 +36,12 @@ def shown(stamp: str) -> str:
 
 
 def bare_host(host: str) -> str:
-    host = host.lower().split(":")[0]
+    host = host.strip().lower().split(":")[0]
+    if any(ord(c) > 127 for c in host):
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass
     return host[4:] if host.startswith("www.") else host
 
 
