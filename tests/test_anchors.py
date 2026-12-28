@@ -178,3 +178,11 @@ def test_an_acronym_in_the_names_of_two_pages_names_neither(site):
 def test_a_page_about_the_acronym_does_not_give_the_link_away(site):
     finder = AnchorFinder(site + [page("https://example.pl/cel/", EEAT, "Opis.")])
     assert finder.find("Sygnały E-E-A-T w praktyce.", "E-E-A-T dla sklepów", EEAT, EEAT, "https://example.pl/cel/") is None
+
+
+def test_non_polish_diacritics_stay_intact_in_words_and_anchors(site):
+    assert content_words("Serwis Škoda i podróż do München oraz Straße") == [
+        "serwis", "skoda", "podroz", "munchen", "strasse"
+    ]
+    assert find(site, "Odwiedź nasz serwis Škoda w centrum.", "Serwis Škoda") == ("serwis Škoda", "exact")
+    assert find(site, "Planujesz podróż do München jesienią?", "Podróż do München") == ("podróż do München", "exact")
