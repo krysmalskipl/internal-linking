@@ -214,3 +214,61 @@ def test_the_settings_page_shows_and_saves_against_the_models_own_defaults(ui, m
     assert s["models"]["DECISION_MODEL"]["from"] == ".env" and "models" not in s["config"]   # .env was not copied into the panel
     ui.request("POST", "/api/settings", {"config": {"score_min": 0.9, "context_min": 0.7}})
     assert json.loads((ui.root / "config.json").read_text(encoding="utf-8")) == {"score_min": 0.9}
+
+
+def test_ui_server_csp_download_header_env_mode_and_bad_headers(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    for k in server.KEYS:
+        monkeypatch.delenv(k, raising=False)
+    set_data_root(tmp_path / "data")
+    d = tmp_path / "data" / "example.pl"
+    d.mkdir(parents=True)
+    (d / "report.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+
+    port, token = free_port(), "sec-token"
+    jobs = server.Jobs(None)
+    httpd = server.LocalHTTPServer(("127.0.0.1", port), server.make_handler(port, token, jobs, None))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", "/files/example.pl/report.html", headers={"Host": f"127.0.0.1:{port}"})
+        r = c.getresponse()
+        r.read()
+        assert r.status == 200 and "sandbox" in (r.getheader("Content-Security-Policy") or "")
+
+        c.request("GET", "/files/example.pl/report.html?download", headers={"Host": f"127.0.0.1:{port}"})
+        r = c.getresponse()
+        r.read()
+        assert r.status == 200 and r.getheader("Content-Security-Policy") is None
+        assert "attachment" in (r.getheader("Content-Disposition") or "")
+
+        body = json.dumps({"keys": {"OPENROUTER_API_KEY": "sk-or-secret-1234"}}).encode()
+        c.request("POST", "/api/settings", body=body,
+                  headers={"Host": f"127.0.0.1:{port}", "X-Token": token, "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        assert r.status == 200
+        if os.name == "posix":
+            assert ((tmp_path / ".env").stat().st_mode & 0o777) == 0o600
+
+        for bad_len in ("-5", "not-a-number"):
+            raw_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            raw_sock.sendall(
+                f"POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-Token: {token}\r\nContent-Length: {bad_len}\r\n\r\n".encode()
+            )
+            resp = raw_sock.recv(1024).decode("utf-8", "replace")
+            raw_sock.close()
+            assert "400" in resp.splitlines()[0]
+
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", "/api/jobs/abc?from=xyz", headers={"Host": f"127.0.0.1:{port}"})
+        r = c.getresponse()
+        r.read()
+        assert r.status == 400
+    finally:
+        jobs.stop_all()
+        httpd.shutdown()
+        httpd.server_close()

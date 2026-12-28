@@ -100,3 +100,52 @@ def test_filters_saved_under_other_thresholds_do_not_come_back(tmp_path):
     assert (old["score"], old["ctx"], old["view"]) == (75, 70, "graph")
     same = opened_with({"score": 82, "ctx": 70, "view": "in", "base": old["base"]})  # set by hand in this very report
     assert (same["score"], same["view"]) == (82, "in")
+
+
+def test_report_preserves_refused_reason_safe_href_and_valid_js(tmp_path):
+    rows = [
+        {
+            "source_url": "https://example.pl/a/",
+            "source_title": "A",
+            "target_url": "https://example.pl/b/",
+            "target_title": "B",
+            "anchor": 'foo "bar" <baz>',
+            "anchor_type": "exact",
+            "placement": "paragraph",
+            "context": 'Tekst foo "bar" <baz>',
+            "decision_reason": "refused",
+        }
+    ]
+    pages = [page("https://example.pl/a/", "A", "Tekst"), page("https://example.pl/b/", "B", "Tekst")]
+    out = tmp_path / "report.html"
+    report.write_report(out, "example.pl", rows, default_config(), 3, pages=pages)
+    html_text = out.read_text(encoding="utf-8")
+
+    data = data_of(html_text)
+    script = html_text[html_text.rindex("<script>") + len("<script>"): html_text.rindex("</script>")]
+
+    chk = subprocess.run(["node", "--check"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert chk.returncode == 0, chk.stderr
+
+    rules = script[script.index("// the same rules, order and limits"):script.index("function bar(")]
+    esc_block = script[script.index("const esc ="):script.index("const path =")]
+    html_fn = re.search(r"const html = r => .*?;", script).group(0)
+    program = (
+        f"const D = {data};\nconst rows = D.rows, NO_LIMIT = D.no_limit;\n"
+        'const S = { ...D.defaults, type:"all", lang:"all", kw:"all", q:"" };\n'
+        f"{esc_block}\n{rules}\n{html_fn}\n"
+        "evaluate();\n"
+        "console.log(JSON.stringify({\n"
+        "  why: rows[0]._why,\n"
+        "  badHref: safeHref('javascript:alert(1)'),\n"
+        "  goodHref: safeHref('https://example.pl/a/'),\n"
+        "  copiedHtml: html(rows[0]),\n"
+        "}));"
+    )
+    run = subprocess.run(["node", "-"], input=program, capture_output=True, text=True, encoding="utf-8")
+    assert run.returncode == 0, run.stderr
+    res = json.loads(run.stdout)
+    assert res["why"] == "refused"
+    assert res["badHref"] == "#"
+    assert res["goodHref"] == "https://example.pl/a/"
+    assert "&lt;baz&gt;" in res["copiedHtml"] and "&quot;bar&quot;" in res["copiedHtml"]

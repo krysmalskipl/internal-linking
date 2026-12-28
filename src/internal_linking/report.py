@@ -21,7 +21,7 @@ import numpy as np
 
 from . import agent, broken, embeddings, fanout, verify
 from .anchors import detect_lang
-from .common import clean_title, data_dir, is_archive, norm_url, now, read_csv, read_jsonl, site_suffixes
+from .common import atomic_write_text, clean_title, data_dir, is_archive, norm_url, now, read_csv, read_jsonl, site_suffixes
 from .config import load_config, run_model
 from .crawl import strip_boilerplate, strip_excerpts
 
@@ -56,6 +56,8 @@ def _compact(r: dict) -> dict:
         row["k"] = r["keyword"]
     if r.get("subquery"):
         row["sq"] = r["subquery"]
+    if r.get("decision_reason") == "refused":
+        row["rf"] = 1
     return row
 
 
@@ -155,7 +157,7 @@ def write_report(path: Path, domain: str, rows: list[dict], cfg: dict, max_links
     # the library first: the data goes in last, so nothing in it is ever taken for a placeholder
     html = (TEMPLATE.replace("__NO_LIMIT__", str(NO_LIMIT))
             .replace("__GRAPH_LIB__", GRAPH_LIB.read_text(encoding="utf-8")).replace("__DATA__", data))
-    path.write_text(html, encoding="utf-8")
+    atomic_write_text(path, html, encoding="utf-8")
 
 
 def rebuild(args) -> None:
@@ -420,6 +422,7 @@ const rows = D.rows;
 const NO_LIMIT = D.no_limit;  // the "links to one page" slider's last stop
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const safeHref = u => /^https?:\/\//i.test(String(u ?? "").trim()) ? esc(String(u).trim()) : "#";
 const path = u => { try { return new URL(u).pathname || "/"; } catch (e) { return u; } };
 const pct = x => x == null ? "–" : Math.round(x * 100) + "%";
 const REASONS = { cannibalisation:"the phrase is the source page's own topic", off_topic:"the passage is about another topic",
@@ -504,7 +507,7 @@ function evaluate() {
   const q = S.q.trim().toLowerCase();
   for (const r of rows) {
     let why = "";
-    if (r.sc == null) why = "not_judged";
+    if (r.sc == null) why = r.rf ? "refused" : "not_judged";
     else if (!below(r.ca, S.can)) why = "cannibalisation";
     else if (below(r.cx, S.ctx)) why = "off_topic";
     else if (below(r.an, S.anc)) why = "weak_anchor";
@@ -539,11 +542,11 @@ function highlight(ctx, a) {
   const i = ctx.toLowerCase().indexOf(a.toLowerCase());
   return i < 0 ? esc(ctx) : esc(ctx.slice(0, i)) + "<mark>" + esc(ctx.slice(i, i + a.length)) + "</mark>" + esc(ctx.slice(i + a.length));
 }
-const html = r => `<a href="${r.t}">${r.a}</a>`;
+const html = r => `<a href="${esc(r.t)}">${esc(r.a)}</a>`;
 function item(r, mode) {
   const where = mode === "in"
-    ? `<div class="k">On page</div><div><a href="${esc(r.s)}" target="_blank">${esc(r.st || path(r.s))}</a> <span class="url">${esc(path(r.s))}</span></div>`
-    : `<div class="k">Link to</div><div><a href="${esc(r.t)}" target="_blank">${esc(r.tt || path(r.t))}</a> <span class="url">${esc(path(r.t))}</span>${r.m ? '<span class="pill">already in menu</span>' : ""}</div>`;
+    ? `<div class="k">On page</div><div><a href="${safeHref(r.s)}" target="_blank" rel="noopener">${esc(r.st || path(r.s))}</a> <span class="url">${esc(path(r.s))}</span></div>`
+    : `<div class="k">Link to</div><div><a href="${safeHref(r.t)}" target="_blank" rel="noopener">${esc(r.tt || path(r.t))}</a> <span class="url">${esc(path(r.t))}</span>${r.m ? '<span class="pill">already in menu</span>' : ""}</div>`;
   return `<div class="item"><div class="steps">
     <div class="k">In the ${esc(r.pl || "text")}</div><div class="ctx">${highlight(r.c || "", r.a)}</div>
     <div class="k">Link text</div><div><span class="anchor">${esc(r.a)}</span><span class="pill">${esc(r.ty)}</span>${r.k ? `<span class="pill">keyword: ${esc(r.k)}</span>` : ""}${r.sq ? `<span class="pill" title="the hub's sub-query the target answers">answers: ${esc(r.sq)}</span>` : ""}</div>
@@ -602,7 +605,7 @@ function render() {
         (list.length > 8 ? `<span class="muted">+${list.length - 8} more</span>` : "");
       const open = expandAll || openGroups.has(url) ? " open" : "";
       return `<details class="group" data-url="${esc(url)}"${open}><summary><div class="group-h"><div>
-          <h3><span class="chev">▸</span>${esc(title)}</h3><a class="url" href="${esc(url)}" target="_blank">${esc(url)}</a></div>
+          <h3><span class="chev">▸</span>${esc(title)}</h3><a class="url" href="${safeHref(url)}" target="_blank" rel="noopener">${esc(url)}</a></div>
           <div><span class="badge new">${label}</span> ${key === "t" ? health(url) : ""}</div></div>
         <div class="compact">${chips}</div></summary>${list.map(r => item(r, S.view)).join("")}</details>`;
     }).join("") + (g.length > shown ? `<div class="more"><button class="btn" id="more">Show more (${g.length - shown} left)</button></div>` : "");
@@ -622,7 +625,7 @@ function render() {
       `<section class="group"><table class="pl"><tr><th>Page</th><th title="other pages linking to it from their content">Linked from content today</th>
         <th title="other pages linking to it from anywhere, menu and breadcrumbs included">All internal links in</th>
         <th>Links out today</th><th>New links in</th><th>New links out</th><th></th></tr>` +
-      shownList.slice(0, shown * 5).map(x => `<tr><td><a href="${esc(x.u)}" target="_blank">${esc(x.t)}</a>${pageKind(x.u)}<div class="url">${esc(path(x.u))}</div></td>
+      shownList.slice(0, shown * 5).map(x => `<tr><td><a href="${safeHref(x.u)}" target="_blank" rel="noopener">${esc(x.t)}</a>${pageKind(x.u)}<div class="url">${esc(path(x.u))}</div></td>
         <td class="n">${x.today ?? "–"} ${stateBadge(x.u)}</td>
         <td class="n">${x.any ?? "–"}</td>
         <td class="n">${x.out ?? "–"}</td>
@@ -641,7 +644,7 @@ function render() {
       <div class="chips">` + Object.keys(VSTATE).filter(k => counts[k]).map(k =>
         `<span class="chip v ${S.hidden[k] ? "" : "on"}" data-reason="${k}">${esc(VSTATE[k][1])} · ${counts[k]}</span>`).join("") +
       `</div><section class="group">` + (list.length ? list.slice(0, shown * 5).map(x =>
-        `<div class="rej"><div>${esc(path(x.s))} · <b>“${esc(x.a)}”</b> → <a href="${esc(x.t)}" target="_blank">${esc(path(x.t))}</a>
+        `<div class="rej"><div>${esc(path(x.s))} · <b>“${esc(x.a)}”</b> → <a href="${safeHref(x.t)}" target="_blank" rel="noopener">${esc(path(x.t))}</a>
           ${x.f && x.st !== "ok" ? `<div class="muted" style="font-size:13px">found: “${esc(x.f)}”</div>` : ""}
           ${x.n ? `<div class="muted" style="font-size:13px">${esc(x.n)}</div>` : ""}</div>
           <div><span class="badge ${(VSTATE[x.st] || ["weak"])[0]}">${esc((VSTATE[x.st] || [0, x.st])[1])}</span></div></div>`).join("")
@@ -653,10 +656,10 @@ function render() {
     v.innerHTML = `<p class="muted">${BROKEN.length} link${BROKEN.length > 1 ? "s" : ""} in the content point${BROKEN.length > 1 ? "" : "s"} to an address that no longer loads.
       Repair the address - keep the link text; the fixes are also in <i>For AI agent (.md)</i> from <code>run</code>. No new link is proposed for the same pair.</p>` +
       BROKEN.map(b => `<section class="group"><div class="steps">
-        <div class="k">On page</div><div><a href="${esc(b.s)}" target="_blank">${esc(b.st || path(b.s))}</a> <span class="url">${esc(path(b.s))}</span></div>
+        <div class="k">On page</div><div><a href="${safeHref(b.s)}" target="_blank" rel="noopener">${esc(b.st || path(b.s))}</a> <span class="url">${esc(path(b.s))}</span></div>
         <div class="k">In the text</div><div class="ctx">${highlight(b.x || "", b.a)}</div>
         <div class="k">Points to</div><div><span class="url">${esc(b.u)}</span> <span class="badge orphan">${esc(b.c)}</span></div>
-        <div class="k">Change to</div><div>${b.t ? `<a href="${esc(b.t)}" target="_blank">${esc(b.tt || path(b.t))}</a> <span class="url">${esc(path(b.t))}</span>` : '<span class="muted">no matching page found</span>'}</div></div>
+        <div class="k">Change to</div><div>${b.t ? `<a href="${safeHref(b.t)}" target="_blank" rel="noopener">${esc(b.tt || path(b.t))}</a> <span class="url">${esc(path(b.t))}</span>` : '<span class="muted">no matching page found</span>'}</div></div>
         ${b.t ? `<div class="actions"><button class="btn" data-copy="${esc(path(b.t))}">Copy new address</button></div>` : ""}</section>`).join("");
   } else if (S.view === "keywords") {
     const kws = groups(rows.filter(r => r.k), "k");
@@ -665,7 +668,7 @@ function render() {
         const a = list.filter(r => !r._why).length;
         const why = Object.entries(list.filter(r => r._why).reduce((o, r) => (o[r._why] = (o[r._why] || 0) + 1, o), {}))
           .sort((x, y) => y[1] - x[1]).slice(0, 3).map(([w, n]) => `${w} ${n}`).join(", ");
-        return `<tr><td><b>${esc(k)}</b></td><td><a href="${esc(list[0].t)}" target="_blank">${esc(path(list[0].t))}</a></td>
+        return `<tr><td><b>${esc(k)}</b></td><td><a href="${safeHref(list[0].t)}" target="_blank" rel="noopener">${esc(path(list[0].t))}</a></td>
           <td>${list.length} pages</td><td><b>${a}</b></td><td class="muted">${esc(why)}</td></tr>`;
       }).join("") + "</table></section>";
   } else {
@@ -674,7 +677,7 @@ function render() {
     v.innerHTML = `<div class="chips">` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([w, n]) =>
         `<span class="chip ${S.hidden[w] ? "" : "on"}" data-reason="${w}" title="${esc(REASONS[w] || w)}">${esc(w)} · ${n}</span>`).join("") +
       `</div><section class="group">` + (rej.length ? rej.slice(0, shown * 5).map(r =>
-        `<div class="rej"><div>${esc(path(r.s))} · <b>“${esc(r.a)}”</b> → <a href="${esc(r.t)}" target="_blank">${esc(path(r.t))}</a>
+        `<div class="rej"><div>${esc(path(r.s))} · <b>“${esc(r.a)}”</b> → <a href="${safeHref(r.t)}" target="_blank" rel="noopener">${esc(path(r.t))}</a>
           <div class="muted" style="font-size:13px">${highlight((r.c || "").slice(0, 220), r.a)}</div></div>
           <div class="reason">${esc(REASONS[r._why] || r._why)}<div class="muted">score ${pct(r.sc)}</div></div></div>`).join("")
         : '<div class="empty">Nothing rejected with these filters.</div>') + "</section>" +
@@ -714,12 +717,12 @@ function fanoutView(acc) {
         <td class="n">${esc(FSRC[x.src] || x.src)}${x.i !== "" && x.i != null ? `<div class="url">${x.c} clicks · ${x.i} impr.</div>` : ""}</td>
         <td><span class="sbadge st-${x.st}">${esc(x.st === "hub" ? "hub" : x.st === "linked" ? "linked" : x.st === "unlinked" ? "no link" : "gap")}</span>
           <div class="url">hub ${pct(x.hs)}</div></td>
-        <td>${x.b ? `<a href="${esc(x.b)}" target="_blank">${esc(x.bt || path(x.b))}</a> <span class="url">${pct(x.s)}</span>
+        <td>${x.b ? `<a href="${safeHref(x.b)}" target="_blank" rel="noopener">${esc(x.bt || path(x.b))}</a> <span class="url">${pct(x.s)}</span>
           ${x.p ? `<div class="muted" style="font-size:13px">${esc(x.p.slice(0, 160))}${x.p.length > 160 ? "…" : ""}</div>` : ""}` : "–"}</td>
         <td class="muted">${esc(x.lk || (x.st === "unlinked" ? "" : "–"))}</td></tr>`).join("") +
       `</table></div>${list.length > shown * 5 ? `<div class="more"><button class="btn" id="more">Show more (${list.length - shown * 5} left)</button></div>` : ""}</section>
     <section class="group"><div class="group-h"><h3>Links from fan-out</h3><span class="count">${props.length} pass the filters on the left</span></div>
-      ${props.length ? props.slice(0, 30).map(r => `<div class="muted" style="margin-top:10px">on <a href="${esc(r.s)}" target="_blank">${esc(r.st || path(r.s))}</a></div>` + item(r, "out")).join("")
+      ${props.length ? props.slice(0, 30).map(r => `<div class="muted" style="margin-top:10px">on <a href="${safeHref(r.s)}" target="_blank" rel="noopener">${esc(r.st || path(r.s))}</a></div>` + item(r, "out")).join("")
         : '<div class="empty">No fan-out link passes these filters.</div>'}</section>`;
 }
 $("view").addEventListener("change", e => { const f = e.target.dataset.f; if (f) { F[f] = e.target.value; shown = LIMIT; render(); } });
@@ -748,7 +751,19 @@ $("view").addEventListener("click", e => {
   if (go && go.dataset.goto === "graph") { S.view = "graph"; update(); G.focusUrl(go.dataset.u); window.scrollTo(0, 0); return; }
   if (go) { S.view = go.dataset.goto; S.q = go.dataset.q; expandAll = true; update(); window.scrollTo(0, 0); return; }
   const c = e.target.closest("[data-copy]");
-  if (c) { navigator.clipboard?.writeText(c.dataset.copy).then(() => { $("toast").classList.add("show"); setTimeout(() => $("toast").classList.remove("show"), 1200); }); return; }
+  if (c) {
+    const showToast = () => { $("toast").classList.add("show"); setTimeout(() => $("toast").classList.remove("show"), 1200); };
+    const fallback = () => {
+      const ta = document.createElement("textarea");
+      ta.value = c.dataset.copy; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch (err) {}
+      ta.remove(); if (ok) showToast();
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(c.dataset.copy).then(showToast, fallback);
+    else fallback();
+    return;
+  }
   const fh = e.target.closest("[data-fhub]");
   if (fh) { F.hub = F.hub === fh.dataset.fhub ? "all" : fh.dataset.fhub; render(); return; }
   const chip = e.target.closest(".chip");
@@ -1043,7 +1058,7 @@ const G = (() => {
       }).join("") + (list.length > 40 ? `<p class="muted" style="font-size:12px;margin:6px 0 0">+${list.length - 40} more</p>` : "") + "</div>";
     }).join("");
     el.innerHTML = `<button class="btn x" data-unfocus title="Back to the whole site (Esc)">✕</button>
-      <h3>${esc(n.t)}</h3><a class="url" href="${esc(n.u)}" target="_blank">${esc(path(n.u))}</a> ${badge}
+      <h3>${esc(n.t)}</h3><a class="url" href="${safeHref(n.u)}" target="_blank" rel="noopener">${esc(path(n.u))}</a> ${badge}
       <div class="fstats"><div><b>${n.in0}</b>links in today</div><div><b>${n.out0}</b>links out today</div>
         <div><b class="plus">+${n.nin}</b>new links in</div><div><b class="plus">+${n.nout}</b>new links out</div></div>` +
       (secs || '<p class="muted">No links to or from this page yet.</p>') +

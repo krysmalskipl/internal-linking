@@ -4,6 +4,7 @@
 const TOKEN = document.body.dataset.token;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeHref = u => /^https?:\/\//i.test(String(u ?? "").trim()) ? esc(String(u).trim()) : "#";
 const when = s => String(s || "").slice(0, 16).replace("T", " ");
 const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
 const pathOf = u => { try { return new URL(u).pathname; } catch (e) { return u; } };
@@ -288,7 +289,7 @@ function renderFanout(el, p) {
       ${list.slice(0, 500).map(x => `<tr><td><b>${esc(x.q)}</b><div class="muted small">${esc(x.ty)}${fan.hub === "all" ? " · " + esc(pathOf(x.h)) : ""}</div></td>
         <td class="n">${esc(FSRC[x.src] || x.src)}${x.i !== "" && x.i != null ? `<div class="muted small">${x.c} clicks · ${x.i} impr.</div>` : ""}</td>
         <td><span class="sbadge st-${x.st}">${esc(FSHORT[x.st] || x.st)}</span></td>
-        <td>${x.b ? `<a href="${esc(x.b)}" target="_blank" rel="noopener">${esc(x.bt || pathOf(x.b))}</a> <span class="muted small">${Math.round((x.s || 0) * 100)}%</span>` : "–"}</td>
+        <td>${x.b ? `<a href="${safeHref(x.b)}" target="_blank" rel="noopener">${esc(x.bt || pathOf(x.b))}</a> <span class="muted small">${Math.round((x.s || 0) * 100)}%</span>` : "–"}</td>
         <td class="muted small">${esc(x.lk || "–")}</td></tr>`).join("")}</table></div></div>`;
 }
 document.addEventListener("change", e => {
