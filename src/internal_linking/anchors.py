@@ -15,18 +15,19 @@ in the content blocks (see crawl.py), so a phrase never overlaps it. Headings ar
 """
 import os
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Collection
 from functools import lru_cache
 from urllib.parse import urlsplit
 
+from .lemma import fold, is_pl_verb_form, lemmatize, same_word
+
 # function words plus generic blog-title fillers per language - never keywords
 STOPWORDS = {
     "pl": set("""a aby ale bez by być co czy dla do i ich jak jaki jest jej jego już
-ku lub ma może na nad nie o od oraz po pod przez przy się są ta tak te to tu w we z za ze
-że czym jakie która który które twoja twojej twoje moje mój dlaczego warto nadal mam kiedy
-gdzie ile jaka jakich twój czyli bardzo można
+ku lub ma może na nad nie o od oraz po pod przez przy się są ta tak te ten tego tej ten tę tą tym tych to tu w we z za ze
+że czym jakie która który które twoja twojej twoje twoim moje mój dlaczego warto nadal mam kiedy
+gdzie ile jaka jakich twój czyli bardzo można jeden jedna jedno jednym jednej jedną
 poradnik poradniku przewodnik przewodnika kompletny kompletna kompletne praktyczny praktyczna
 praktyczne praktyce wdrożenie wdrożenia krok kroku roku sposób sposoby najlepsze lista powodów
 powody""".split()),
@@ -65,12 +66,6 @@ CONJUNCTIONS = {"pl": {"i", "oraz", "lub", "albo", "czy", "ani", "a"}, "en": {"a
 STRONG, SHORT_ENDING = 5, 2
 
 
-@lru_cache(maxsize=500_000)
-def fold(word: str) -> str:
-    word = word.replace("ł", "l").replace("ß", "ss")
-    return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
-
-
 # an acronym spelled letter by letter: E-E-A-T, also with typographic hyphens
 SPELLED = re.compile(r"(?<![\w-])[^\W\d_](?:[-\u2010\u2011][^\W\d_]){2,}(?![\w-])")
 
@@ -81,8 +76,18 @@ def words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", text.lower())
 
 
+_STOP_LEMMAS: dict[str, set[str]] = {}
+
+
+def _stop_lemmas(lang: str) -> set[str]:
+    if lang not in _STOP_LEMMAS:
+        ws = STOPWORDS[lang]
+        _STOP_LEMMAS[lang] = {lemmatize(w, lang) for w in ws} | {fold(w) for w in ws}
+    return _STOP_LEMMAS[lang]
+
+
 def is_filler(word: str, lang: str = "pl") -> bool:
-    return word in STOPWORDS[lang] or word.isdigit()
+    return word in STOPWORDS[lang] or word.isdigit() or lemmatize(word, lang) in _stop_lemmas(lang)
 
 
 def is_long_enough(word: str) -> bool:
@@ -99,7 +104,7 @@ def other_parts(token_words: list[str]) -> tuple[str, ...]:
 
 @lru_cache(maxsize=100_000)
 def _content_words(text: str, lang: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(fold(w) for w in words(text) if not is_filler(w, lang) and is_long_enough(w)))
+    return tuple(dict.fromkeys(lemmatize(w, lang) for w in words(text) if not is_filler(w, lang) and is_long_enough(w)))
 
 
 def content_words(text: str, lang: str = "pl") -> list[str]:
@@ -123,25 +128,13 @@ def detect_lang(page: dict) -> str:
 
 
 def word_key(folded: str) -> str:
-    """Index key of a folded word: its first 4 letters. same_word() needs a shared prefix of at least
-    4 letters (or equal words), so two words can only match when their keys are equal."""
+    """Index key of a folded lemma/word: its first 4 letters. same_word() needs a shared prefix of at
+    least 4 letters (or equal words), so two words can only match when their keys are equal."""
     return folded[:4]
 
 
 def text_keys(text: str, lang: str = "pl") -> set[str]:
     return {word_key(w) for w in content_words(text, lang)}
-
-
-def same_word(a: str, b: str) -> bool:
-    """Same word in another inflected form: shared prefix ≥ 4, endings of at most 3 letters."""
-    if a == b:
-        return True
-    p = 0
-    for x, y in zip(a, b):
-        if x != y:
-            break
-        p += 1
-    return p >= 4 and p >= max(len(a), len(b)) - 3
 
 
 class AnchorFinder:
@@ -151,7 +144,8 @@ class AnchorFinder:
         # distinguish any target; service keywords may appear on half the pages and must stay
         c = Counter()
         for p in pages:
-            c.update({fold(w)[:5] for w in words(p["text"])})
+            lang = p.get("lang") if p.get("lang") in STOPWORDS else "pl"
+            c.update({lemmatize(w, lang)[:5] for w in words(p["text"])})
         self.common = {s for s, n in c.items() if n > COMMON_SHARE * len(pages)}
         # words from many titles (e.g. "seo", "google") do not single out one target
         t = Counter()
@@ -192,7 +186,7 @@ class AnchorFinder:
                     continue
                 idx = set()
                 for w in content_words(text, lang):
-                    k = next((n for n, v in enumerate(vocab) if same_word(v, w)), None)
+                    k = next((n for n, v in enumerate(vocab) if same_word(v, w, lang)), None)
                     if k is None:
                         vocab.append(w)
                         k = len(vocab) - 1
@@ -211,19 +205,20 @@ class AnchorFinder:
             self._profiles[key] = (vocab, keyphrases, distinctive, by_key, alone)
         return self._profiles[key]
 
-    def tokens(self, text: str) -> tuple:
-        """Tokenised text, computed once per distinct text: (tokens, first word of each token
-        lower-cased, its folded form, other_parts by token number, index keys present)."""
-        cached = self._tokens.get(text)
+    def tokens(self, text: str, lang: str = "pl") -> tuple:
+        """Tokenised text, computed once per distinct (text, lang): (tokens, first word of each token
+        lower-cased, its lemmatised folded form, other_parts by token number, index keys present)."""
+        key = (text, lang)
+        cached = self._tokens.get(key)
         if cached is None:
             tokens = re.findall(r"\S+", text)
             split = [words(t) for t in tokens]
             norm = [w[0] if w else "" for w in split]
-            folded = [fold(w) for w in norm]
-            parts = {n: tuple(map(fold, p)) for n, w in enumerate(split) if (p := other_parts(w))}
+            folded = [lemmatize(w, lang) for w in norm]
+            parts = {n: tuple(lemmatize(x, lang) for x in p) for n, w in enumerate(split) if (p := other_parts(w))}
             cached = (tokens, norm, folded, parts, {word_key(f) for f in folded if f}
                       | {word_key(f) for p in parts.values() for f in p})
-            self._tokens[text] = cached
+            self._tokens[key] = cached
         return cached
 
     def find_in_blocks(self, blocks: list[dict], src_title: str, target_title: str, target_h1: str,
@@ -248,7 +243,7 @@ class AnchorFinder:
         vocab, keyphrases, distinctive, by_key, alone = self.profile(target_title, target_h1, target_url, lang)
         if not vocab:
             return None
-        tokens, norm, folded, parts, keys = self.tokens(src_text)
+        tokens, norm, folded, parts, keys = self.tokens(src_text, lang)
         # a phrase needs min_hits target words, and each can only match a word with the same key
         if (sum(len(ks) for key, ks in by_key.items() if key in keys) < min_hits
                 and not any(word_key(vocab[k]) in keys for k in alone)):
@@ -260,12 +255,14 @@ class AnchorFinder:
             """The target word a token stands for, and the part of the token that is that word."""
             for f in (folded[n], *parts.get(n, ())):
                 for k in by_key.get(word_key(f), ()):
-                    if same_word(vocab[k], f):
+                    if same_word(vocab[k], f, lang):
                         return k, f
             return None
 
         def strong(n: int) -> bool:
-            """The word is the target word or a close form of it, not just a shared stem."""
+            """The word is the target word or a close form of it, not a Polish verb or loose stem."""
+            if lang == "pl" and is_pl_verb_form(norm[n]):
+                return False
             k, f = match(n)
             v = vocab[k]
             p = len(os.path.commonprefix([f, v]))
@@ -294,7 +291,7 @@ class AnchorFinder:
                     hits.add(found[0])
                     # a phrase describing the source page itself (e.g. "bikes" on a page about
                     # e-bikes) would cannibalise it - skip
-                    about_source = all(any(same_word(vocab[h], o) for o in own) for h in hits)
+                    about_source = all(any(same_word(vocab[h], o, lang) for o in own) for h in hits)
                     # the longest target name (title, H1 or slug) fully covered by the phrase
                     covered = max((k for k in keyphrases if k <= hits), key=len, default=set())
                     exact = bool(covered)
