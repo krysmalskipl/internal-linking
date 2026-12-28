@@ -36,6 +36,8 @@ MAX_WAIT = 60                         # longest Retry-After honoured, in seconds
 
 _ORIG_POST = requests.post
 _local = threading.local()
+_dotenv_lock = threading.Lock()
+_dotenv_cache: dict[Path, tuple[int, int]] = {}
 
 
 def _session() -> requests.Session:
@@ -65,15 +67,23 @@ class FatalApiError(JevError):
 
 
 def load_dotenv(path: Path | None = None) -> None:
-    """Reads KEY=value lines from .env; variables already set in the shell take precedence."""
-    path = path or Path.cwd() / ".env"
-    if not path.exists():
+    """Reads KEY=value lines from .env; variables already set in the shell take precedence.
+    Cached per (path, mtime, size) so repeated env() calls do not re-read disk."""
+    target = (path or Path.cwd() / ".env").resolve()
+    try:
+        st = target.stat()
+    except OSError:
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+    sig = (st.st_mtime_ns, st.st_size)
+    with _dotenv_lock:
+        if _dotenv_cache.get(target) == sig:
+            return
+        for line in target.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+        _dotenv_cache[target] = sig
 
 
 def env(name: str) -> str:

@@ -7,6 +7,8 @@ import json
 import re
 from pathlib import Path
 
+from .common import atomic_write_text
+
 DEFAULT_PATH = Path(__file__).with_name("config.json")
 
 
@@ -50,5 +52,5 @@ def load_config(explicit: str | None = None, model: str | None = None) -> dict:
 def save_config(cfg: dict, explicit: str | None = None) -> Path:
     """Writes to --config or ./config.json - never over the packaged defaults."""
     path = Path(explicit) if explicit else Path.cwd() / "config.json"
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
