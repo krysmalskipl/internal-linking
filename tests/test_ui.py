@@ -272,3 +272,9 @@ def test_ui_server_csp_download_header_env_mode_and_bad_headers(tmp_path, monkey
         jobs.stop_all()
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_command_args_accepts_max_pages_and_resume():
+    assert server.command_args("run", "example.pl", {"max_pages": "25", "resume": True}) == [
+        "run", "--domain", "example.pl", "--max-pages", "25", "--resume"
+    ]

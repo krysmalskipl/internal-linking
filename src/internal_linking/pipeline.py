@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from . import agent, broken, embeddings, fanout, verify
 from . import keywords as kw
 from .anchors import NO_LINK_BLOCKS, AnchorFinder, content_words, detect_lang, text_keys, word_key
-from .common import (Progress, append_jsonl, clean_title, data_dir, is_archive, norm_url, now, parallel, read_jsonl,
+from .common import (Progress, append_jsonl, atomic_write_text, clean_title, data_dir, is_archive, norm_url, now, parallel, read_jsonl,
                      shown, site_suffixes, write_csv)
 from .config import load_config
 from .crawl import BOILERPLATE_SHARE, crawl, strip_boilerplate, strip_excerpts
@@ -373,7 +373,9 @@ def process(domain: str, args, cfg: dict) -> dict:
     ddir = data_dir(domain)
     started = time.monotonic()
     if not args.no_crawl:
-        crawl(domain, args.sitemap, args.delay)
+        crawl_kw = {k: v for k, v in (("max_pages", getattr(args, "max_pages", None)),
+                                      ("resume", getattr(args, "resume", False))) if v}
+        crawl(domain, args.sitemap, args.delay, **crawl_kw)
     pages = read_jsonl(ddir / "pages.jsonl")
     if not pages or "blocks" not in pages[0]:
         raise RuntimeError("no up-to-date pages.jsonl - run without --no-crawl")
@@ -456,8 +458,8 @@ def process(domain: str, args, cfg: dict) -> dict:
     write_csv(ddir / "recommendations.csv", rows, fields + [POSITION])
     write_csv(ddir / "links.csv", accepted, fields[2:])
     max_links = args.max_links or cfg["max_links_per_page"]
-    (ddir / "links-for-agent.md").write_text(agent.agent_markdown(domain, accepted, agent.thresholds(cfg, max_links),
-                                                                  run_at, broken_links), encoding="utf-8")
+    atomic_write_text(ddir / "links-for-agent.md", agent.agent_markdown(domain, accepted, agent.thresholds(cfg, max_links),
+                                                                        run_at, broken_links), encoding="utf-8")
     summary = None
     if resolved is not None:
         summary = keyword_summary(resolved, rows, pages)
@@ -469,9 +471,9 @@ def process(domain: str, args, cfg: dict) -> dict:
     if by_meaning:
         stats["Fan-out cost"] = f"${fan_cost:.3f}"
     # when the run was made and what it cost - `report`, `embed` and `verify` rebuild the report with it
-    (ddir / "run.json").write_text(json.dumps({"run_at": run_at, "version": agent.__version__, "model": jev_version(),
-                                               "stats": stats, "pages": len(pages), "links": len(accepted),
-                                               "broken": len(broken_links)}, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(ddir / "run.json", json.dumps({"run_at": run_at, "version": agent.__version__, "model": jev_version(),
+                                                     "stats": stats, "pages": len(pages), "links": len(accepted),
+                                                     "broken": len(broken_links)}, indent=2) + "\n", encoding="utf-8")
     write_report(ddir / "report.html", domain, rows, cfg, max_links, stats, pages=pages, vectors=vectors)
     print(f"links to insert: {len(accepted)} on {pages_with} pages "
           f"(rejected: {dict(Counter(r['decision_reason'] for r in rejected))})")
@@ -560,6 +562,8 @@ def add_parser(sub) -> None:
                    help="skip page embeddings (no similarity, no topic map in the graph)")
     p.add_argument("--sitemap", help="sitemap URL (single domain only)")
     p.add_argument("--delay", type=float, default=0.5, help="seconds between page downloads")
+    p.add_argument("--max-pages", type=int, help="stop crawling after this many usable pages")
+    p.add_argument("--resume", action="store_true", help="continue an interrupted crawl from pages.partial.jsonl")
     p.add_argument("--no-link-check", action="store_true",
                    help="do not check links in the content to pages outside the crawl (broken links)")
     p.add_argument("--workers", type=int, default=12, help="parallel decision calls (lower it on 429 errors)")

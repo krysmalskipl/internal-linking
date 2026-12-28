@@ -7,6 +7,7 @@ are then removed from the content (strip_boilerplate), so any theme works withou
 and so are excerpts of other pages on listings - tag, category and blog index pages (strip_excerpts).
 Respects robots.txt Disallow rules and Crawl-delay for the "internal-linking" user agent.
 """
+import codecs
 import gzip
 import re
 import time
@@ -19,7 +20,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from . import __version__
-from .common import data_dir, is_internal, norm_url, write_jsonl
+from .common import append_jsonl, data_dir, is_internal, norm_url, read_jsonl, write_jsonl
 from .jev.client import retry_after, short_error
 
 ROBOTS_AGENT = "internal-linking"
@@ -40,6 +41,26 @@ session.headers["User-Agent"] = UA
 
 
 META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?\s*([\w-]+)""", re.I)
+PARTIAL_FILE = "pages.partial.jsonl"
+
+
+def apply_charset(r) -> None:
+    """Sets r.encoding from <meta charset> (else UTF-8) when the HTTP header omits it,
+    ignoring unknown/invalid codec names instead of letting r.text raise LookupError."""
+    headers = getattr(r, "headers", None) or {}
+    content = getattr(r, "content", None)
+    if "charset" in headers.get("content-type", "").lower() or not isinstance(content, bytes):
+        return
+    m = META_CHARSET.search(content[:4096])
+    enc = "utf-8"
+    if m:
+        try:
+            candidate = m.group(1).decode("ascii")
+            codecs.lookup(candidate)
+            enc = candidate
+        except (UnicodeDecodeError, LookupError):
+            enc = "utf-8"
+    r.encoding = enc
 
 
 def fetch(url: str, retries: int = 2) -> requests.Response | None:
@@ -62,18 +83,26 @@ def fetch(url: str, retries: int = 2) -> requests.Response | None:
         return None
     # without a charset in the header requests assumes Latin-1 for HTML, which garbles Polish
     # letters: the page's own <meta charset> decides, else UTF-8
-    if "charset" not in r.headers.get("content-type", "").lower():
-        m = META_CHARSET.search(r.content[:4096])
-        r.encoding = m.group(1).decode() if m else "utf-8"
+    apply_charset(r)
     return r
 
 
-def reachable(base: str) -> None:
+def reachable(base: str) -> str:
     """Fails with a plain reason when the site cannot be reached at all - before the crawl tries
-    robots.txt and every sitemap location and prints an error for each."""
+    robots.txt and every sitemap location and prints an error for each. If the bare host fails
+    (e.g. TLS cert or DNS only on www.), falls back to https://www.<host> and returns it."""
     try:
         session.get(base, timeout=30)
+        return base
     except requests.RequestException as e:
+        if base.startswith("https://") and not base.startswith("https://www."):
+            alt = "https://www." + base[len("https://"):]
+            try:
+                session.get(alt, timeout=30)
+                print(f"  ! {base} unreachable ({short_error(e)}) - using {alt}")
+                return alt
+            except requests.RequestException:
+                pass
         raise RuntimeError(f"cannot reach {base}: {short_error(e)} - check the domain "
                            "(the tool fetches sites over https)") from None
 
@@ -352,10 +381,11 @@ def strip_excerpts(pages: list[dict], min_words: int = 150) -> int:
     return removed
 
 
-def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5) -> list[dict]:
+def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5,
+          max_pages: int | None = None, resume: bool = False) -> list[dict]:
     """Downloads the sitemap pages and writes data/<domain>/pages.jsonl."""
     base = f"https://{domain.removeprefix('https://').removeprefix('http://').strip('/')}"
-    reachable(base)
+    base = reachable(base) or base
     robots, declared = load_robots(base)
     delay = max(delay, float(robots.crawl_delay(ROBOTS_AGENT) or 0))
     sitemap = sitemap or find_sitemap(base, declared)
@@ -365,37 +395,71 @@ def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5) -> list[d
     if not urls:
         raise RuntimeError(f"the sitemap {sitemap} lists no pages - give another one with --sitemap")
 
-    print(f"downloading {len(urls)} pages (about {len(urls) * (delay + 0.3) / 60:.0f} min)...")
-    pages, skipped = [], {}
+    ddir = data_dir(domain)
+    partial_path = ddir / PARTIAL_FILE
+    pages, skipped, seen = [], {}, set()
+    if resume and partial_path.exists():
+        for entry in read_jsonl(partial_path):
+            if "_skip" in entry:
+                skipped[entry["_skip"]] = entry.get("reason", "skipped")
+                seen.add(entry["_skip"])
+            elif "url" in entry:
+                pages.append(entry)
+                seen.add(entry["url"])
+        if seen:
+            print(f"resuming crawl: {len(pages)} pages and {len(skipped)} skipped loaded from {partial_path.name}")
+    else:
+        partial_path.unlink(missing_ok=True)
+
+    remaining = [u for u in urls if u not in seen]
+    todo_est = min(len(remaining), max(0, max_pages - len(pages))) if max_pages else len(remaining)
+    print(f"downloading {todo_est} pages (about {todo_est * (delay + 0.3) / 60:.0f} min)...")
     for i, url in enumerate(urls, 1):
+        if max_pages and len(pages) >= max_pages:
+            print(f"reached --max-pages limit ({max_pages}) - stopping crawl")
+            break
+        if url in seen:
+            continue
         if not robots.can_fetch(ROBOTS_AGENT, url):
             skipped[url] = "disallowed by robots.txt"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
         r = fetch(url)
         if i < len(urls):
             time.sleep(delay)
         if r is None or r.status_code != 200:
             skipped[url] = f"status {getattr(r, 'status_code', 'error')}"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
         kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
         if kind and "html" not in kind:
             skipped[url] = f"not a web page ({kind})"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            continue
+        if "noindex" in r.headers.get("x-robots-tag", "").lower():
+            skipped[url] = "noindex (X-Robots-Tag)"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
         if norm_url(r.url) != norm_url(url):
             skipped[url] = f"redirects to {r.url}"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
         page = extract(url, r.text, domain)
         if "noindex" in page["robots"]:
             skipped[url] = "noindex"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
         elif norm_url(page["canonical"]) != norm_url(url):
             skipped[url] = f"canonical → {page['canonical']}"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
         else:
             pages.append(page)
+            append_jsonl(partial_path, page)
             print(f"[{i}/{len(urls)}] {url}  ({len(page['text'].split())} words, links: "
                   f"{len(page['content_links'])} in content, {len(page['breadcrumb_links'])} in breadcrumbs, "
                   f"{len(page['other_links'])} elsewhere)")
 
     if not pages:
+        partial_path.unlink(missing_ok=True)
         reasons = Counter(re.sub(r" → .*| https?://\S+", "", why) for why in skipped.values())
         raise RuntimeError(f"none of the {len(urls)} pages in the sitemap could be used: "
                            + ", ".join(f"{why} ({n})" for why, n in reasons.most_common(4)))
@@ -406,8 +470,9 @@ def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5) -> list[d
     if excerpts:
         print(f"excerpts of other pages removed from content (listings, related posts): {excerpts}, "
               f"listing pages: {sum(bool(p.get('listing')) for p in pages)}")
-    out = data_dir(domain) / "pages.jsonl"
+    out = ddir / "pages.jsonl"
     write_jsonl(out, pages)
+    partial_path.unlink(missing_ok=True)
     print(f"\nsaved {len(pages)} pages → {out}")
     if skipped:
         print(f"skipped {len(skipped)}:")
@@ -421,4 +486,7 @@ def add_parser(sub) -> None:
     p.add_argument("--domain", required=True, help="e.g. example.com")
     p.add_argument("--sitemap", help="sitemap URL, if robots.txt does not declare one")
     p.add_argument("--delay", type=float, default=0.5, help="seconds between requests")
-    p.set_defaults(func=lambda args: crawl(args.domain, args.sitemap, args.delay))
+    p.add_argument("--max-pages", type=int, help="stop after downloading this many usable pages")
+    p.add_argument("--resume", action="store_true", help="continue an interrupted crawl from pages.partial.jsonl")
+    p.set_defaults(func=lambda args: crawl(args.domain, args.sitemap, args.delay,
+                                           max_pages=args.max_pages, resume=args.resume))
