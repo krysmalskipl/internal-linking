@@ -1,20 +1,24 @@
-"""Sitemap crawl → data/<domain>/pages.jsonl.
+"""Sitemap or link-following crawl → data/<domain>/pages.jsonl.
 
-For every page in the sitemap: title, H1, meta description, language, the main content as text,
-typed content blocks (paragraph, list item, heading...) and internal links - in the content,
-in breadcrumbs and everywhere else (menu, footer, sidebar). Template blocks repeated across pages
-are then removed from the content (strip_boilerplate), so any theme works without configuration,
-and so are excerpts of other pages on listings - tag, category and blog index pages (strip_excerpts).
-Respects robots.txt Disallow rules and Crawl-delay for the "internal-linking" user agent.
+For every page in the sitemap (or discovered by following internal links when --follow-links is set
+or no sitemap exists): title, H1, meta description, language, the main content as text, typed content
+blocks (paragraph, list item, heading...) and internal links - in the content, in breadcrumbs and
+everywhere else (menu, footer, sidebar). Template blocks repeated across pages are then removed from
+the content (strip_boilerplate), so any theme works without configuration, and so are excerpts of
+other pages on listings - tag, category and blog index pages (strip_excerpts).
+
+Supports incremental re-crawls (--incremental) using sitemap <lastmod> and HTTP conditional requests
+(ETag / Last-Modified → 304 Not Modified), as well as checkpointing/resume (--resume). Respects
+robots.txt Disallow rules and Crawl-delay for the "internal-linking" user agent.
 """
 import codecs
 import gzip
 import re
 import time
 import xml.etree.ElementTree as ET
-from collections import Counter
+from collections import Counter, deque
 from urllib import robotparser
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -42,6 +46,12 @@ session.headers["User-Agent"] = UA
 
 META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?\s*([\w-]+)""", re.I)
 PARTIAL_FILE = "pages.partial.jsonl"
+NON_HTML_EXT = re.compile(
+    r"\.(pdf|jpe?g|png|gif|webp|avif|svg|ico|zip|rar|7z|tar|gz|docx?|xlsx?|pptx?|mp4|mp3|wav|webm|ogg|xml|txt|css|js|json|woff2?|ttf|eot)$",
+    re.I,
+)
+DEFAULT_LINK_CRAWL_MAX_PAGES = 500
+DEFAULT_MAX_DEPTH = 5
 
 
 def apply_charset(r) -> None:
@@ -63,11 +73,12 @@ def apply_charset(r) -> None:
     r.encoding = enc
 
 
-def fetch(url: str, retries: int = 2) -> requests.Response | None:
+def fetch(url: str, retries: int = 2, headers: dict[str, str] | None = None) -> requests.Response | None:
     r = None
+    kw = {"headers": headers} if headers else {}
     for attempt in range(retries + 1):
         try:
-            r = session.get(url, timeout=30)
+            r = session.get(url, timeout=30, **kw)
         except requests.RequestException as e:
             if attempt == retries:
                 print(f"  ! {url}: {short_error(e)}")
@@ -83,7 +94,8 @@ def fetch(url: str, retries: int = 2) -> requests.Response | None:
         return None
     # without a charset in the header requests assumes Latin-1 for HTML, which garbles Polish
     # letters: the page's own <meta charset> decides, else UTF-8
-    apply_charset(r)
+    if r.status_code != 304:
+        apply_charset(r)
     return r
 
 
@@ -143,7 +155,8 @@ def find_sitemap(base: str, declared: list[str]) -> str:
     raise RuntimeError(f"no sitemap found for {base} (tried: {', '.join(candidates)})")
 
 
-def sitemap_urls(url: str, seen: set[str] | None = None) -> list[str]:
+def sitemap_entries(url: str, seen: set[str] | None = None) -> list[tuple[str, str]]:
+    """Returns (loc, lastmod) pairs from a sitemap or sitemap index (lastmod is "" when absent)."""
     seen = seen if seen is not None else set()
     if url in seen:
         return []
@@ -153,10 +166,27 @@ def sitemap_urls(url: str, seen: set[str] | None = None) -> list[str]:
     if root is None:
         print(f"  ! skipped sitemap {url}")
         return []
-    locs = [el.text.strip() for el in root.iter() if _local_tag(el.tag) == "loc" and el.text]
     if _local_tag(root.tag) == "sitemapindex":
-        return [u for sub in locs for u in sitemap_urls(sub, seen)]
-    return locs
+        locs = [el.text.strip() for el in root.iter() if _local_tag(el.tag) == "loc" and el.text]
+        return [entry for sub in locs for entry in sitemap_entries(sub, seen)]
+    entries = []
+    for node in root:
+        if _local_tag(node.tag) != "url":
+            continue
+        loc, lastmod = "", ""
+        for child in node:
+            tag = _local_tag(child.tag)
+            if tag == "loc" and child.text:
+                loc = child.text.strip()
+            elif tag == "lastmod" and child.text:
+                lastmod = child.text.strip()
+        if loc:
+            entries.append((loc, lastmod))
+    return entries
+
+
+def sitemap_urls(url: str, seen: set[str] | None = None) -> list[str]:
+    return [u for u, _ in sitemap_entries(url, seen)]
 
 
 def clean_text(tag) -> str:
@@ -381,54 +411,142 @@ def strip_excerpts(pages: list[dict], min_words: int = 150) -> int:
     return removed
 
 
-def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5,
-          max_pages: int | None = None, resume: bool = False) -> list[dict]:
-    """Downloads the sitemap pages and writes data/<domain>/pages.jsonl."""
-    base = f"https://{domain.removeprefix('https://').removeprefix('http://').strip('/')}"
-    base = reachable(base) or base
-    robots, declared = load_robots(base)
-    delay = max(delay, float(robots.crawl_delay(ROBOTS_AGENT) or 0))
-    sitemap = sitemap or find_sitemap(base, declared)
-    print(f"sitemap: {sitemap}")
-    urls = list(dict.fromkeys(sitemap_urls(sitemap)))
-    print(f"URLs in sitemap: {len(urls)}")
-    if not urls:
-        raise RuntimeError(f"the sitemap {sitemap} lists no pages - give another one with --sitemap")
+def discover_links(html: str, url: str, domain: str) -> list[str]:
+    """Internal HTML-page URLs linked from a page (no fragments, no query traps, no binary files)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out, seen = [], set()
+    for a in soup.find_all("a", href=True):
+        href = urldefrag(urljoin(url, a["href"].strip())).url
+        if not href.startswith(("http://", "https://")) or not is_internal(href, domain):
+            continue
+        p = urlsplit(href)
+        if p.query or NON_HTML_EXT.search(p.path.rstrip("/")):
+            continue
+        key = norm_url(href)
+        if key not in seen and key != norm_url(url):
+            seen.add(key)
+            out.append(href)
+    return out
 
-    ddir = data_dir(domain)
-    partial_path = ddir / PARTIAL_FILE
+
+def _links_from_page(page: dict, base: str) -> list[str]:
+    """Reconstructs absolute URLs from a saved page's internal links so BFS can traverse cached pages."""
+    out = []
+    for lk in (*page.get("content_links", []), *page.get("breadcrumb_links", []), *page.get("other_links", [])):
+        path = lk.partition("/")[2]
+        if not NON_HTML_EXT.search(path.rstrip("/")):
+            out.append(f"{base}/{path}")
+    return out
+
+
+def _conditional_headers(prev: dict | None) -> dict[str, str]:
+    if not prev:
+        return {}
+    headers = {}
+    if prev.get("etag"):
+        headers["If-None-Match"] = prev["etag"]
+    if prev.get("last_modified"):
+        headers["If-Modified-Since"] = prev["last_modified"]
+    return headers
+
+
+def _attach_cache_meta(page: dict, r, lastmod: str = "") -> None:
+    headers = getattr(r, "headers", None) or {}
+    etag = (headers.get("etag") or "").strip()
+    last_mod = (headers.get("last-modified") or "").strip()
+    if etag:
+        page["etag"] = etag
+    if last_mod:
+        page["last_modified"] = last_mod
+    if lastmod:
+        page["lastmod"] = lastmod
+
+
+def _fetch_conditional(url: str, cond_headers: dict[str, str]):
+    return fetch(url, headers=cond_headers) if cond_headers else fetch(url)
+
+
+def _load_previous(ddir) -> dict[str, dict]:
+    out = {}
+    for p in read_jsonl(ddir / "pages.jsonl"):
+        if "url" in p and "blocks" in p:
+            out[norm_url(p["url"])] = p
+    return out
+
+
+def _load_partial(partial_path) -> tuple[list[dict], dict[str, str], set[str]]:
     pages, skipped, seen = [], {}, set()
+    for entry in read_jsonl(partial_path):
+        if "_skip" in entry:
+            skipped[entry["_skip"]] = entry.get("reason", "skipped")
+            seen.add(norm_url(entry["_skip"]))
+        elif "url" in entry:
+            pages.append(entry)
+            seen.add(norm_url(entry["url"]))
+    return pages, skipped, seen
+
+
+def _crawl_from_links(domain: str, base: str, robots: robotparser.RobotFileParser, delay: float,
+                      max_pages: int | None, max_depth: int, resume: bool, incremental: bool,
+                      ddir, previous: dict[str, dict]) -> tuple[list[dict], dict[str, str], dict[str, int]]:
+    partial_path = ddir / PARTIAL_FILE
+    limit = max_pages or DEFAULT_LINK_CRAWL_MAX_PAGES
+    pages, skipped, seen = ([], {}, set())
     if resume and partial_path.exists():
-        for entry in read_jsonl(partial_path):
-            if "_skip" in entry:
-                skipped[entry["_skip"]] = entry.get("reason", "skipped")
-                seen.add(entry["_skip"])
-            elif "url" in entry:
-                pages.append(entry)
-                seen.add(entry["url"])
+        pages, skipped, seen = _load_partial(partial_path)
         if seen:
-            print(f"resuming crawl: {len(pages)} pages and {len(skipped)} skipped loaded from {partial_path.name}")
+            print(f"resuming link crawl: {len(pages)} pages and {len(skipped)} skipped loaded from {partial_path.name}")
     else:
         partial_path.unlink(missing_ok=True)
 
-    remaining = [u for u in urls if u not in seen]
-    todo_est = min(len(remaining), max(0, max_pages - len(pages))) if max_pages else len(remaining)
-    print(f"downloading {todo_est} pages (about {todo_est * (delay + 0.3) / 60:.0f} min)...")
-    for i, url in enumerate(urls, 1):
-        if max_pages and len(pages) >= max_pages:
-            print(f"reached --max-pages limit ({max_pages}) - stopping crawl")
-            break
-        if url in seen:
+    queue: deque[tuple[str, int]] = deque()
+    queued: set[str] = set()
+
+    def enqueue(u: str, depth: int) -> None:
+        if depth > max_depth:
+            return
+        k = norm_url(u)
+        if k not in queued and k not in seen:
+            queued.add(k)
+            queue.append((u, depth))
+
+    start = f"{base}/"
+    if norm_url(start) not in seen:
+        enqueue(start, 0)
+    for p in pages:
+        for nxt in _links_from_page(p, base):
+            enqueue(nxt, 1)
+
+    print(f"crawling links from {start} (limit: {limit} pages, max depth {max_depth})...")
+    stats = {"downloaded": 0, "reused_lastmod": 0, "reused_304": 0}
+    while queue and len(pages) < limit:
+        url, depth = queue.popleft()
+        key = norm_url(url)
+        if key in seen:
             continue
+        seen.add(key)
         if not robots.can_fetch(ROBOTS_AGENT, url):
             skipped[url] = "disallowed by robots.txt"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
-        r = fetch(url)
-        if i < len(urls):
+        prev = previous.get(key) if incremental else None
+        r = _fetch_conditional(url, _conditional_headers(prev))
+        if queue and len(pages) < limit:
             time.sleep(delay)
-        if r is None or r.status_code != 200:
-            skipped[url] = f"status {getattr(r, 'status_code', 'error')}"
+        if r is None:
+            skipped[url] = "status error"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            continue
+        if r.status_code == 304 and prev is not None:
+            pages.append(prev)
+            append_jsonl(partial_path, prev)
+            stats["reused_304"] += 1
+            for nxt in _links_from_page(prev, base):
+                enqueue(nxt, depth + 1)
+            print(f"[{len(pages)}/{limit}] {url}  (304 Not Modified - reused)")
+            continue
+        if r.status_code != 200:
+            skipped[url] = f"status {r.status_code}"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
         kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -436,33 +554,169 @@ def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5,
             skipped[url] = f"not a web page ({kind})"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
             continue
-        if "noindex" in r.headers.get("x-robots-tag", "").lower():
-            skipped[url] = "noindex (X-Robots-Tag)"
-            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
-            continue
-        if norm_url(r.url) != norm_url(url):
+        x_robots = r.headers.get("x-robots-tag", "").lower()
+        if norm_url(r.url) != key:
             skipped[url] = f"redirects to {r.url}"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            if is_internal(r.url, domain):
+                enqueue(urldefrag(r.url).url, depth)
             continue
         page = extract(url, r.text, domain)
-        if "noindex" in page["robots"]:
+        nofollow = "nofollow" in x_robots or "nofollow" in page["robots"]
+        if not nofollow:
+            for nxt in discover_links(r.text, url, domain):
+                enqueue(nxt, depth + 1)
+        if "noindex" in x_robots:
+            skipped[url] = "noindex (X-Robots-Tag)"
+            append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+        elif "noindex" in page["robots"]:
             skipped[url] = "noindex"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
-        elif norm_url(page["canonical"]) != norm_url(url):
+        elif norm_url(page["canonical"]) != key:
             skipped[url] = f"canonical → {page['canonical']}"
             append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            if is_internal(page["canonical"], domain):
+                enqueue(urldefrag(page["canonical"]).url, depth)
         else:
+            _attach_cache_meta(page, r)
             pages.append(page)
             append_jsonl(partial_path, page)
-            print(f"[{i}/{len(urls)}] {url}  ({len(page['text'].split())} words, links: "
+            stats["downloaded"] += 1
+            print(f"[{len(pages)}/{limit}] {url}  ({len(page['text'].split())} words, links: "
                   f"{len(page['content_links'])} in content, {len(page['breadcrumb_links'])} in breadcrumbs, "
                   f"{len(page['other_links'])} elsewhere)")
+    if queue and len(pages) >= limit:
+        print(f"reached page limit ({limit}) - stopping link crawl ({len(queue)} more URLs queued)")
+    return pages, skipped, stats
 
+
+def crawl(domain: str, sitemap: str | None = None, delay: float = 0.5,
+          max_pages: int | None = None, resume: bool = False,
+          incremental: bool = False, follow_links: bool = False,
+          max_depth: int = DEFAULT_MAX_DEPTH) -> list[dict]:
+    """Downloads the sitemap pages (or crawls internal links) and writes data/<domain>/pages.jsonl."""
+    base = f"https://{domain.removeprefix('https://').removeprefix('http://').strip('/')}"
+    base = reachable(base) or base
+    robots, declared = load_robots(base)
+    delay = max(delay, float(robots.crawl_delay(ROBOTS_AGENT) or 0))
+    ddir = data_dir(domain)
+    previous = _load_previous(ddir) if incremental else {}
+
+    use_links = follow_links
+    if not use_links and not sitemap:
+        try:
+            sitemap = find_sitemap(base, declared)
+        except RuntimeError as e:
+            print(f"  ! {e} - falling back to crawling internal links")
+            use_links = True
+
+    if use_links:
+        pages, skipped, stats = _crawl_from_links(domain, base, robots, delay, max_pages, max_depth,
+                                                  resume, incremental, ddir, previous)
+        total_seen = len(pages) + len(skipped)
+    else:
+        print(f"sitemap: {sitemap}")
+        raw_entries = sitemap_entries(sitemap)
+        entries: list[tuple[str, str]] = []
+        seen_locs: set[str] = set()
+        for loc, lastmod in raw_entries:
+            if loc not in seen_locs:
+                seen_locs.add(loc)
+                entries.append((loc, lastmod))
+        print(f"URLs in sitemap: {len(entries)}")
+        if not entries:
+            raise RuntimeError(f"the sitemap {sitemap} lists no pages - give another one with --sitemap")
+
+        partial_path = ddir / PARTIAL_FILE
+        pages, skipped, seen = [], {}, set()
+        if resume and partial_path.exists():
+            pages, skipped, seen = _load_partial(partial_path)
+            if seen:
+                print(f"resuming crawl: {len(pages)} pages and {len(skipped)} skipped loaded from {partial_path.name}")
+        else:
+            partial_path.unlink(missing_ok=True)
+
+        remaining = [u for u, _ in entries if norm_url(u) not in seen]
+        todo_est = min(len(remaining), max(0, max_pages - len(pages))) if max_pages else len(remaining)
+        print(f"downloading {todo_est} pages (about {todo_est * (delay + 0.3) / 60:.0f} min)...")
+        stats = {"downloaded": 0, "reused_lastmod": 0, "reused_304": 0}
+        for i, (url, lastmod) in enumerate(entries, 1):
+            if max_pages and len(pages) >= max_pages:
+                print(f"reached --max-pages limit ({max_pages}) - stopping crawl")
+                break
+            key = norm_url(url)
+            if key in seen:
+                continue
+            if not robots.can_fetch(ROBOTS_AGENT, url):
+                skipped[url] = "disallowed by robots.txt"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            prev = previous.get(key) if incremental else None
+            if prev is not None and lastmod and prev.get("lastmod") == lastmod:
+                pages.append(prev)
+                append_jsonl(partial_path, prev)
+                stats["reused_lastmod"] += 1
+                print(f"[{i}/{len(entries)}] {url}  (unchanged lastmod {lastmod} - reused)")
+                continue
+            r = _fetch_conditional(url, _conditional_headers(prev))
+            if i < len(entries):
+                time.sleep(delay)
+            if r is None:
+                skipped[url] = "status error"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            if r.status_code == 304 and prev is not None:
+                if lastmod:
+                    prev["lastmod"] = lastmod
+                pages.append(prev)
+                append_jsonl(partial_path, prev)
+                stats["reused_304"] += 1
+                print(f"[{i}/{len(entries)}] {url}  (304 Not Modified - reused)")
+                continue
+            if r.status_code != 200:
+                skipped[url] = f"status {r.status_code}"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
+            if kind and "html" not in kind:
+                skipped[url] = f"not a web page ({kind})"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            if "noindex" in r.headers.get("x-robots-tag", "").lower():
+                skipped[url] = "noindex (X-Robots-Tag)"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            if norm_url(r.url) != key:
+                skipped[url] = f"redirects to {r.url}"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+                continue
+            page = extract(url, r.text, domain)
+            if "noindex" in page["robots"]:
+                skipped[url] = "noindex"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            elif norm_url(page["canonical"]) != key:
+                skipped[url] = f"canonical → {page['canonical']}"
+                append_jsonl(partial_path, {"_skip": url, "reason": skipped[url]})
+            else:
+                _attach_cache_meta(page, r, lastmod)
+                pages.append(page)
+                append_jsonl(partial_path, page)
+                stats["downloaded"] += 1
+                print(f"[{i}/{len(entries)}] {url}  ({len(page['text'].split())} words, links: "
+                      f"{len(page['content_links'])} in content, {len(page['breadcrumb_links'])} in breadcrumbs, "
+                      f"{len(page['other_links'])} elsewhere)")
+        total_seen = len(entries)
+
+    partial_path = ddir / PARTIAL_FILE
     if not pages:
         partial_path.unlink(missing_ok=True)
         reasons = Counter(re.sub(r" → .*| https?://\S+", "", why) for why in skipped.values())
-        raise RuntimeError(f"none of the {len(urls)} pages in the sitemap could be used: "
+        source_label = "the crawl" if use_links else "the sitemap"
+        raise RuntimeError(f"none of the {total_seen} pages in {source_label} could be used: "
                            + ", ".join(f"{why} ({n})" for why, n in reasons.most_common(4)))
+    if incremental and (stats["reused_lastmod"] or stats["reused_304"]):
+        print(f"\nincremental crawl: {stats['reused_lastmod']} reused by lastmod, "
+              f"{stats['reused_304']} reused by 304 Not Modified, {stats['downloaded']} downloaded")
     removed = strip_boilerplate(pages)
     if removed:
         print(f"\ntemplate blocks removed from content (repeated across pages): {removed}")
@@ -488,5 +742,13 @@ def add_parser(sub) -> None:
     p.add_argument("--delay", type=float, default=0.5, help="seconds between requests")
     p.add_argument("--max-pages", type=int, help="stop after downloading this many usable pages")
     p.add_argument("--resume", action="store_true", help="continue an interrupted crawl from pages.partial.jsonl")
+    p.add_argument("--incremental", action="store_true",
+                   help="reuse unchanged pages from pages.jsonl via sitemap lastmod and ETag / Last-Modified")
+    p.add_argument("--follow-links", action="store_true",
+                   help="crawl by following internal links from the homepage instead of using a sitemap")
+    p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH,
+                   help=f"maximum link depth when crawling by links (default {DEFAULT_MAX_DEPTH})")
     p.set_defaults(func=lambda args: crawl(args.domain, args.sitemap, args.delay,
-                                           max_pages=args.max_pages, resume=args.resume))
+                                           max_pages=args.max_pages, resume=args.resume,
+                                           incremental=args.incremental, follow_links=args.follow_links,
+                                           max_depth=args.max_depth))
