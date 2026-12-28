@@ -126,3 +126,28 @@ def test_thread_local_session_pooling():
     s2 = client._session()
     assert s1 is s2
     assert s1.adapters["https://"]._pool_maxsize == 64
+
+
+def test_dotenv_is_cached_until_modified(sent, tmp_path, monkeypatch):
+    env_path = tmp_path / ".env"
+    env_path.write_text("OPENROUTER_API_KEY=first-key\n", encoding="utf-8")
+
+    reads = 0
+    orig_read_text = type(env_path).read_text
+
+    def counting_read(self, *a, **kw):
+        nonlocal reads
+        if self.resolve() == env_path.resolve():
+            reads += 1
+        return orig_read_text(self, *a, **kw)
+
+    monkeypatch.setattr(type(env_path), "read_text", counting_read)
+    assert client.env("OPENROUTER_API_KEY") == "first-key"
+    assert client.env("OPENROUTER_API_KEY") == "first-key"
+    assert client.env("OPENROUTER_API_KEY") == "first-key"
+    assert reads == 1
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    env_path.write_text("OPENROUTER_API_KEY=second-key-longer\n", encoding="utf-8")
+    assert client.env("OPENROUTER_API_KEY") == "second-key-longer"
+    assert reads == 2

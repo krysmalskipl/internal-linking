@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 import re
+import threading
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -194,6 +195,7 @@ def parse_subqueries(content: str) -> list[dict]:
 
 
 REASONING_REQUIRED: set[str] = set()  # models that refuse to switch reasoning off (e.g. Gemini 3.x Flash)
+_REASONING_LOCK = threading.Lock()
 
 
 def ask_model(text: str) -> tuple[list[dict], float]:
@@ -206,12 +208,15 @@ def ask_model(text: str) -> tuple[list[dict], float]:
             "response_format": {"type": "json_schema", "json_schema": {"name": "fanout", "strict": True, "schema": SCHEMA}},
             "provider": {"sort": "price", "require_parameters": True}, "temperature": 0.3}
     url = env("FANOUT_API_URL") or API_URL_DEFAULT
+    with _REASONING_LOCK:
+        needs_reasoning = m in REASONING_REQUIRED
     try:
-        resp = post(url, {**body, "reasoning": {"effort": "minimal"} if m in REASONING_REQUIRED else {"enabled": False}})
+        resp = post(url, {**body, "reasoning": {"effort": "minimal"} if needs_reasoning else {"enabled": False}})
     except JevError as e:
-        if e.status != 400 or "reasoning" not in str(e).lower() or m in REASONING_REQUIRED:
+        if e.status != 400 or "reasoning" not in str(e).lower() or needs_reasoning:
             raise
-        REASONING_REQUIRED.add(m)
+        with _REASONING_LOCK:
+            REASONING_REQUIRED.add(m)
         resp = post(url, {**body, "reasoning": {"effort": "minimal"}})
     content = (((resp.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
     return parse_subqueries(content), float((resp.get("usage") or {}).get("cost") or 0)

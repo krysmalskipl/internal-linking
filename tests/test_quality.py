@@ -126,7 +126,7 @@ def test_label_server_ui_and_security(tmp_path):
 
         st, html = req("GET", "/")
         assert st == 200 and "No (N)" in html and "Nie (N)" not in html
-        assert 'fanout: "fan-out"' in html and 'esc(it.source_url)' in html and 'data-token="lbl-token"' in html
+        assert 'fanout: "fan-out"' in html and 'safeHref(it.source_url)' in html and 'data-token="lbl-token"' in html
         assert req("GET", "/", host="evil.example:80")[0] == 403
         assert req("POST", "/label", json.dumps({"idx": 0, "ok": "1"}), tok="wrong")[0] == 403
         assert req("POST", "/label", json.dumps({"idx": 0, "ok": "1"}))[0] == 204
@@ -134,6 +134,56 @@ def test_label_server_ui_and_security(tmp_path):
         assert req("POST", "/label", json.dumps({"idx": 99, "ok": "1"}))[0] == 400
     finally:
         httpd.shutdown()
+
+
+def test_label_server_handles_concurrent_posts_without_corruption(tmp_path):
+    import http.client
+    import socket
+    import threading
+    from internal_linking.quality import label
+
+    csv_path = tmp_path / "sample_to_label.csv"
+    rows = [
+        {"ok": "", "source_url": f"https://ex.pl/a{i}/", "target_url": f"https://ex.pl/b{i}/",
+         "source_title": f"A{i}", "target_title": f"B{i}", "anchor": "foo", "snippet": "foo"}
+        for i in range(12)
+    ]
+    fields = list(rows[0].keys())
+    write_csv(csv_path, rows, fields)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    token = "conc-token"
+    httpd = label.LocalHTTPServer(("127.0.0.1", port), label.make_handler(csv_path, rows, fields, rows, port, token))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    errors = []
+
+    def send_label(idx: int):
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request(
+                "POST", "/label",
+                body=json.dumps({"idx": idx, "ok": "1" if idx % 2 == 0 else "0"}).encode(),
+                headers={"Host": f"127.0.0.1:{port}", "X-Token": token, "Content-Type": "application/json"},
+            )
+            r = c.getresponse()
+            r.read()
+            assert r.status == 204
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        threads = [threading.Thread(target=send_label, args=(i,)) for i in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors
+        saved = read_csv(csv_path)
+        assert [r["ok"] for r in saved] == ["1" if i % 2 == 0 else "0" for i in range(12)]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_the_score_floor_follows_the_model_behind_the_results(tmp_path):

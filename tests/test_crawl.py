@@ -167,3 +167,81 @@ print(json.dumps([b["raw"] for b in pages[-1]["blocks"]], ensure_ascii=False))
                              env={**os.environ, "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8"}) for seed in range(1, 9)]
     results = {run.communicate()[0].strip() for run in runs}
     assert results == {'["Własny tekst listy."]'}
+
+
+def test_apply_charset_falls_back_on_unknown_encoding():
+    import requests
+
+    r = requests.Response()
+    r.status_code = 200
+    r.headers["content-type"] = "text/html"
+    r._content = b'<html><head><meta charset="totally-fake-charset-999"></head><body>Cze\xc5\x9b\xc4\x87</body></html>'
+    crawl_mod.apply_charset(r)
+    assert r.encoding == "utf-8" and "Cześć" in r.text
+
+
+def test_reachable_falls_back_to_www(monkeypatch):
+    import requests
+
+    tried = []
+
+    def fake_get(url, timeout):
+        tried.append(url)
+        if url == "https://example.pl":
+            raise requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED")
+        return types.SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(crawl_mod.session, "get", fake_get)
+    assert crawl_mod.reachable("https://example.pl") == "https://www.example.pl"
+    assert tried == ["https://example.pl", "https://www.example.pl"]
+
+
+def test_crawl_respects_x_robots_tag_max_pages_and_resume(tmp_path, monkeypatch):
+    from internal_linking.common import write_jsonl
+
+    sitemap = (
+        '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        '<url><loc>https://example.pl/p1/</loc></url>'
+        '<url><loc>https://example.pl/p2/</loc></url>'
+        '<url><loc>https://example.pl/p3/</loc></url>'
+        '<url><loc>https://example.pl/p4/</loc></url></urlset>'
+    )
+    html = lambda n: f'<html lang="pl"><head><title>Strona {n}</title></head><body><main><p>Treść strony numer {n}.</p></main></body></html>'
+    fetched = []
+
+    def fake(url):
+        fetched.append(url)
+        if url.endswith("robots.txt"):
+            return types.SimpleNamespace(ok=True, status_code=200, text="", content=b"", url=url, headers={"content-type": "text/plain"})
+        if url.endswith("sitemap.xml"):
+            return types.SimpleNamespace(ok=True, status_code=200, text=sitemap, content=sitemap.encode(), url=url, headers={"content-type": "application/xml"})
+        if url.endswith("/p2/"):
+            body = html(2)
+            return types.SimpleNamespace(ok=True, status_code=200, text=body, content=body.encode(), url=url,
+                                         headers={"content-type": "text/html", "x-robots-tag": "noindex, nofollow"})
+        n = url.rstrip("/")[-1]
+        body = html(n)
+        return types.SimpleNamespace(ok=True, status_code=200, text=body, content=body.encode(), url=url,
+                                     headers={"content-type": "text/html"})
+
+    set_data_root(tmp_path)
+    monkeypatch.setattr(crawl_mod, "reachable", lambda base: base)
+    monkeypatch.setattr(crawl_mod, "fetch", fake)
+    monkeypatch.setattr(crawl_mod.time, "sleep", lambda s: None)
+
+    pages = crawl_mod.crawl("example.pl", max_pages=2)
+    assert [p["url"] for p in pages] == ["https://example.pl/p1/", "https://example.pl/p3/"]
+    assert "https://example.pl/p4/" not in fetched
+    assert not (tmp_path / "example.pl" / crawl_mod.PARTIAL_FILE).exists()
+
+    partial = tmp_path / "example.pl" / crawl_mod.PARTIAL_FILE
+    write_jsonl(partial, [pages[0], {"_skip": "https://example.pl/p2/", "reason": "noindex (X-Robots-Tag)"}])
+    fetched.clear()
+    resumed = crawl_mod.crawl("example.pl", resume=True)
+    assert [p["url"] for p in resumed] == [
+        "https://example.pl/p1/",
+        "https://example.pl/p3/",
+        "https://example.pl/p4/",
+    ]
+    assert "https://example.pl/p1/" not in fetched and "https://example.pl/p2/" not in fetched
+    assert not partial.exists()

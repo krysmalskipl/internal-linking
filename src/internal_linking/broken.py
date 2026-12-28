@@ -72,7 +72,7 @@ def says_not_found(url: str, html: str) -> bool:
 
 def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
     """Address → {status, final}: from the cache when checked within a week, else one GET each."""
-    from .crawl import META_CHARSET
+    from .crawl import apply_charset
 
     cache = {}
     for r in read_jsonl(ddir / CACHE):
@@ -91,11 +91,7 @@ def statuses(urls: set[str], ddir: Path, delay: float = 0.5) -> dict[str, dict]:
     for n, u in enumerate(todo, 1):
         try:
             r = session.get(u, timeout=20, allow_redirects=True)
-            headers = getattr(r, "headers", None) or {}
-            content = getattr(r, "content", None)
-            if "charset" not in headers.get("content-type", "").lower() and isinstance(content, bytes):
-                m = META_CHARSET.search(content[:4096])
-                r.encoding = m.group(1).decode() if m else "utf-8"
+            apply_charset(r)
             soft = r.status_code == 200 and says_not_found(u, r.text)
             row = {"url": u, "status": "soft 404" if soft else r.status_code, "final": norm_url(r.url), "checked": now()}
         except requests.RequestException as e:

@@ -55,6 +55,8 @@ internal-linking run --domain a.com --domain b.com       # several domains
 internal-linking run --domains-file domains.txt          # one domain per line
 internal-linking run --domain example.com --dry-run      # count pairs and estimate cost, no decision calls (pages are still downloaded)
 internal-linking run --domain example.com --no-crawl     # reuse downloaded pages
+internal-linking run --domain example.com --resume       # continue an interrupted crawl from pages.partial.jsonl
+internal-linking run --domain example.com --max-pages 500  # stop crawling after N usable pages
 internal-linking run --domain example.com --max-links 5  # new links per page (default 3)
 internal-linking run --domain shop.com --targets '/category/|/blog/'   # large shop: link only to categories and posts
 internal-linking run --domain shop.com --sources '^/blog/'              # only blog posts get new links (to any page)
@@ -145,7 +147,7 @@ internal-linking evaluate --domain example.com --write-config   # signal AUC and
 - **Only text that is already there.** By default a link needs a phrase naming the target. `--fanout` and `--semantic` also find paragraphs that are about a page without naming it - but the link text is still a phrase from that paragraph; nothing is written for you. A page nobody writes about gets no links - the fan-out gaps say what to write.
 - **A sitemap is required** (from robots.txt, `/sitemap.xml`, `/sitemap_index.xml`, `/wp-sitemap.xml`, or `--sitemap`); the crawler does not follow links. Sites are fetched over https.
 - **Content rendered by JavaScript is not seen** - only the HTML the server sends.
-- **No page limit.** Limit the work on a large site with `--sources` / `--targets` and check the cost with `--dry-run` first.
+- **No default page limit.** Limit the crawl with `--max-pages` or restrict the analysis on a large site with `--sources` / `--targets` and check the cost with `--dry-run` first. An interrupted crawl saves its progress to `pages.partial.jsonl` and can be continued with `--resume`.
 - **Measured on two Polish sites.** The numbers in the README come from an SEO blog, judged on one day (2026-12-21). With Jev's answers from October the same blog gave 19 good links of 21, and a 24-page beauty clinic 9 of 10: the model's answers move a little, and a few links near a threshold change sides. On a new kind of site, or on English pages, label a sample first.
 
 ## Notes

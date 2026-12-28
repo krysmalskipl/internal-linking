@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -27,7 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import __version__, verify
-from ..common import data_root, now
+from ..common import atomic_write_text, data_root, now
 from ..config import default_config, load_config, save_config
 from ..jev.client import jev_version
 
@@ -38,6 +39,9 @@ DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-
 FILE_NAME = re.compile(r"^[\w][\w.-]*$")
 UPLOAD_TYPES = {".csv", ".txt", ".md"}
 UPLOAD_MAX = 20 * 1024 * 1024
+MAX_JOBS = 100
+MAX_JOB_LINES = 10_000
+REPORT_CSP = "sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox"
 TYPES = {".html": "text/html", ".csv": "text/csv", ".md": "text/markdown", ".json": "application/json",
          ".jsonl": "application/x-ndjson", ".log": "text/plain", ".txt": "text/plain", ".js": "text/javascript",
          ".css": "text/css"}
@@ -49,6 +53,7 @@ OPTIONS = {
             "targets": ("--targets", "regex"), "sources_file": ("--sources-file", "input"),
             "targets_file": ("--targets-file", "input"), "keywords": ("--keywords", "input"),
             "sitemap": ("--sitemap", "url"), "delay": ("--delay", "float"), "workers": ("--workers", "int"),
+            "max_pages": ("--max-pages", "int"), "resume": ("--resume", "flag"),
             "no_link_check": ("--no-link-check", "flag"), "fanout": ("--fanout", "flag"), "semantic": ("--semantic", "flag"), "gsc": ("--gsc", "input"),
             "fanout_pages": ("--fanout-pages", "regex"), "fanout_pages_file": ("--fanout-pages-file", "input"),
             "fanout_max": ("--fanout-max", "int")},
@@ -80,6 +85,11 @@ class Problem(Exception):
 def clean_domain(value: str) -> str:
     d = re.sub(r"^https?://", "", str(value or "").strip().lower()).strip("/")
     d = d.removeprefix("www.")
+    if any(ord(c) > 127 for c in d):
+        try:
+            d = d.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise Problem(f"not a domain: {value}") from None
     if not DOMAIN.match(d):
         raise Problem(f"not a domain: {value}")
     return d
@@ -139,7 +149,7 @@ def write_env_vars(new: dict, allowed: list[str], label: str = "value") -> None:
         else:
             out.append(line)
     out += [f"{k}={v}" for k, v in new.items() if k not in done]
-    env_file().write_text("\n".join(out) + "\n", encoding="utf-8")
+    atomic_write_text(env_file(), "\n".join(out) + "\n", encoding="utf-8", mode=0o600)
 
 
 def write_keys(new: dict) -> None:
@@ -287,48 +297,89 @@ class Job:
     def __init__(self, job_id: str, domain: str, command: str, argv: list[str], log: Path):
         self.id, self.domain, self.command, self.argv, self.log = job_id, domain, command, argv, log
         self.lines: list[str] = []
+        self.dropped = 0
+        self.lock = threading.Lock()
         self.status, self.code, self.started, self.ended, self.stopped = "running", None, now(), "", False
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        popen_kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
         self.proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                     encoding="utf-8", errors="replace", env=env)
+                                     encoding="utf-8", errors="replace", env=env, **popen_kw)
         threading.Thread(target=self.pump, daemon=True).start()
 
     def pump(self) -> None:
         with self.log.open("w", encoding="utf-8") as out:
             out.write(f"$ internal-linking {' '.join(self.argv[3:])}\n")
             for line in self.proc.stdout:
-                self.lines.append(line.rstrip("\n"))
+                with self.lock:
+                    self.lines.append(line.rstrip("\n"))
+                    if len(self.lines) > MAX_JOB_LINES:
+                        excess = len(self.lines) - MAX_JOB_LINES
+                        del self.lines[:excess]
+                        self.dropped += excess
                 out.write(line)
                 out.flush()
-            self.code = self.proc.wait()
-            self.ended = now()
-            self.status = "stopped" if self.stopped else "done" if self.code == 0 else "failed"
-            out.write(f"\n[{self.status}, exit code {self.code}, {self.ended}]\n")
+            code = self.proc.wait()
+            ended = now()
+            with self.lock:
+                self.code = code
+                self.ended = ended
+                self.status = "stopped" if self.stopped else "done" if self.code == 0 else "failed"
+                status = self.status
+            out.write(f"\n[{status}, exit code {code}, {ended}]\n")
 
     def stop(self) -> None:
-        if self.status == "running":
+        with self.lock:
+            if self.status != "running":
+                return
             self.stopped = True
+        try:
+            sig = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+            self.proc.send_signal(sig)
+        except OSError:
             self.proc.terminate()
+            return
+
+        def escalate() -> None:
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+
+        threading.Thread(target=escalate, daemon=True).start()
 
     def state(self, since: int = 0) -> dict:
-        return {"id": self.id, "domain": self.domain, "command": self.command, "status": self.status, "code": self.code,
-                "started": self.started, "ended": self.ended, "log": self.log.relative_to(self.log.parents[1]).as_posix(),
-                "lines": self.lines[since:], "next": len(self.lines)}
+        with self.lock:
+            start = max(0, since - self.dropped)
+            return {"id": self.id, "domain": self.domain, "command": self.command, "status": self.status, "code": self.code,
+                    "started": self.started, "ended": self.ended, "log": self.log.relative_to(self.log.parents[1]).as_posix(),
+                    "lines": self.lines[start:], "next": self.dropped + len(self.lines)}
 
 
 class Jobs:
     def __init__(self, config: str | None):
         self.config, self.all, self.lock = config, {}, threading.Lock()
 
-    def running(self, domain: str) -> str:
+    def _running_unlocked(self, domain: str) -> str:
         return next((j.id for j in self.all.values() if j.domain == domain and j.status == "running"), "")
+
+    def running(self, domain: str) -> str:
+        with self.lock:
+            return self._running_unlocked(domain)
+
+    def _prune_unlocked(self) -> None:
+        if len(self.all) <= MAX_JOBS:
+            return
+        finished = [jid for jid, j in self.all.items() if j.status != "running"]
+        for jid in finished[: max(0, len(self.all) - MAX_JOBS)]:
+            del self.all[jid]
 
     def start(self, command: str, domain: str, options: dict) -> Job:
         domain = clean_domain(domain)
         args = command_args(command, domain, options)
         with self.lock:
-            if self.running(domain):
+            if self._running_unlocked(domain):
                 raise Problem(f"{domain}: another job is still running - wait for it or stop it", 409)
+            self._prune_unlocked()
             logs = domain_dir(domain) / "logs"
             logs.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
@@ -339,12 +390,15 @@ class Jobs:
             return job
 
     def get(self, job_id: str) -> Job:
-        if job_id not in self.all:
-            raise Problem("no such job", 404)
-        return self.all[job_id]
+        with self.lock:
+            if job_id not in self.all:
+                raise Problem("no such job", 404)
+            return self.all[job_id]
 
     def stop_all(self) -> None:
-        for j in self.all.values():
+        with self.lock:
+            active = list(self.all.values())
+        for j in active:
             j.stop()
 
 
@@ -372,7 +426,14 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
             self.request_body = b""
             try:
                 if method == "POST":
-                    n = int(self.headers.get("Content-Length") or 0)
+                    try:
+                        n = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        self.close_connection = True
+                        raise Problem("invalid Content-Length", 400) from None
+                    if n < 0:
+                        self.close_connection = True
+                        raise Problem("invalid Content-Length", 400)
                     if n > UPLOAD_MAX:
                         self.close_connection = True
                         raise Problem("file too large (max 20 MB)", 413)
@@ -384,7 +445,7 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
                 url = urlsplit(self.path)
                 if method == "POST" and not secrets.compare_digest(self.headers.get("X-Token", ""), token):
                     raise Problem("missing or wrong token - reload the page", 403)
-                self.route(method, url.path, parse_qs(url.query))
+                self.route(method, url.path, parse_qs(url.query, keep_blank_values=True))
             except Problem as e:
                 self.json({"error": str(e)}, e.status)
             except Exception as e:  # noqa: BLE001 - shown on the page instead of a dropped connection
@@ -423,11 +484,15 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
                 data = json.loads(self.body() or b"{}")
                 self.json(jobs.start(data.get("command", ""), data.get("domain", ""), data.get("options", {})).state(), 201)
             elif len(parts) == 3 and parts[:2] == ["api", "jobs"] and method == "GET":
-                self.json(jobs.get(parts[2]).state(int(query.get("from", ["0"])[0] or 0)))
+                try:
+                    since = max(0, int(query.get("from", ["0"])[0] or 0))
+                except ValueError:
+                    raise Problem("invalid from parameter", 400) from None
+                self.json(jobs.get(parts[2]).state(since))
             elif len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "stop" and method == "POST":
                 job = jobs.get(parts[2])
                 job.stop()
-                self.json(job.state(len(job.lines)))
+                self.json(job.state(job.dropped + len(job.lines)))
             elif method == "POST" and len(parts) == 3 and parts[:2] == ["api", "upload"]:
                 name = query.get("name", [""])[0]
                 if not FILE_NAME.match(name) or Path(name).suffix.lower() not in UPLOAD_TYPES:
@@ -441,8 +506,10 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
                 file = inside(base, "/".join(parts[2:]))
                 if not file.is_file():
                     raise Problem("no such file", 404)
-                download = {"Content-Disposition": f'attachment; filename="{file.name}"'} if "download" in query else {}
-                self.send(200, file.read_bytes(), TYPES.get(file.suffix.lower(), "application/octet-stream"), download)
+                extra = {"Content-Disposition": f'attachment; filename="{file.name}"'} if "download" in query else {}
+                if file.suffix.lower() == ".html" and "download" not in query:
+                    extra["Content-Security-Policy"] = REPORT_CSP
+                self.send(200, file.read_bytes(), TYPES.get(file.suffix.lower(), "application/octet-stream"), extra)
             else:
                 raise Problem("not found", 404)
 
@@ -452,10 +519,14 @@ def make_handler(port: int, token: str, jobs: Jobs, config: str | None):
     return Handler
 
 
+class LocalHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 def serve(port: int = 8770, open_browser: bool = True, config: str | None = None) -> None:
     token, jobs = secrets.token_urlsafe(24), Jobs(config)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(port, token, jobs, config))
+        server = LocalHTTPServer(("127.0.0.1", port), make_handler(port, token, jobs, config))
     except OSError as e:
         sys.exit(f"! cannot listen on 127.0.0.1:{port} ({e.strerror}) - is the panel already open? "
                  f"Otherwise pick another port: internal-linking ui --port {port + 1}")

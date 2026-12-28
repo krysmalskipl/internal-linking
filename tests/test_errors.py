@@ -199,3 +199,36 @@ def test_files_that_are_not_web_pages_are_skipped(tmp_path, monkeypatch, capsys)
 def test_an_unreachable_site_is_one_plain_sentence(monkeypatch):
     with pytest.raises(RuntimeError, match=r"^cannot reach https://example\.pl: .* - check the domain"):
         crawl_mod.reachable("https://example.pl")  # the test network guard refuses it like a dead DNS would
+
+
+def test_read_jsonl_skips_corrupt_and_truncated_lines(tmp_path, capsys):
+    p = tmp_path / "cache.jsonl"
+    p.write_text(
+        '{"key": "a", "v": 1}\n'
+        '{"key": "truncated\n'
+        'not json at all\n'
+        '[1, 2, 3]\n'
+        '{"key": "b", "v": 2}\n',
+        encoding="utf-8",
+    )
+    assert read_jsonl(p) == [{"key": "a", "v": 1}, {"key": "b", "v": 2}]
+    assert "skipped 3 malformed lines" in capsys.readouterr().err
+
+
+def test_atomic_writes_leave_no_temp_files_and_respect_mode(tmp_path):
+    import os
+    from internal_linking.common import atomic_write_text, read_csv, write_csv, write_jsonl
+    from internal_linking.config import save_config
+
+    target = tmp_path / "secret.env"
+    atomic_write_text(target, "KEY=1\n", mode=0o600)
+    assert target.read_text(encoding="utf-8") == "KEY=1\n"
+    if os.name == "posix":
+        assert (target.stat().st_mode & 0o777) == 0o600
+
+    write_jsonl(tmp_path / "rows.jsonl", [{"a": 1}])
+    write_csv(tmp_path / "rows.csv", [{"a": 1}], ["a"])
+    save_config({"score_min": 0.91}, str(tmp_path / "cfg.json"))
+    assert not list(tmp_path.glob("*.tmp"))
+    assert read_jsonl(tmp_path / "rows.jsonl") == [{"a": 1}]
+    assert read_csv(tmp_path / "rows.csv") == [{"a": "1"}]

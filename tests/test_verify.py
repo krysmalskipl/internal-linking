@@ -141,3 +141,10 @@ def test_a_missing_links_file_gives_a_message_with_the_files_that_are_there(data
     assert out.index(newer.name) < out.index(older.name)  # newest first
     monkeypatch.setattr(verify, "DOWNLOADS", downloads)
     assert verify.links_path("latest", "https://www.example.pl", data) == newer
+
+
+def test_default_downloads_returns_a_path():
+    from pathlib import Path
+
+    d = verify.default_downloads()
+    assert isinstance(d, Path) and d.name

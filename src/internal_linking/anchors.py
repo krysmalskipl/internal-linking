@@ -67,7 +67,7 @@ STRONG, SHORT_ENDING = 5, 2
 
 @lru_cache(maxsize=500_000)
 def fold(word: str) -> str:
-    word = word.replace("ł", "l")
+    word = word.replace("ł", "l").replace("ß", "ss")
     return "".join(c for c in unicodedata.normalize("NFKD", word) if not unicodedata.combining(c))
 
 
@@ -78,7 +78,7 @@ SPELLED = re.compile(r"(?<![\w-])[^\W\d_](?:[-\u2010\u2011][^\W\d_]){2,}(?![\w-]
 def words(text: str) -> list[str]:
     """Lower-cased words; an acronym spelled letter by letter is one word (E-E-A-T → eeat)."""
     text = SPELLED.sub(lambda m: re.sub(r"\W", "", m.group()), text)
-    return re.findall(r"[0-9a-ząćęłńóśźż]+", text.lower())
+    return re.findall(r"[^\W_]+", text.lower())
 
 
 def is_filler(word: str, lang: str = "pl") -> bool:

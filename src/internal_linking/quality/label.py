@@ -8,6 +8,8 @@ import html
 import json
 import re
 import secrets
+import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..common import data_dir, read_csv, read_jsonl, write_csv
@@ -57,6 +59,7 @@ const MATCH_LABELS = { exact: "exact match", partial: "partial match", fanout: "
 let i = items.findIndex(x => x.ok === "");
 if (i < 0) i = items.length;
 const path = u => { try { return esc(new URL(u).pathname); } catch (e) { return esc(u); } };
+const safeHref = u => /^https?:\\/\\//i.test(String(u ?? "").trim()) ? esc(String(u).trim()) : "#";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function render() {
   const done = items.filter(x => x.ok !== "").length;
@@ -77,9 +80,9 @@ function render() {
   app.innerHTML = `<div class="card">
     <p class="q">Add a link from “${esc(it.source_title)}” to “${esc(it.target_title)}”?</p>
     <div class="lbl">Page that would get the link</div>
-    <div><a href="${esc(it.source_url)}" target="_blank">${esc(it.source_title)}</a> <span class="path">${path(it.source_url)}</span></div>
+    <div><a href="${safeHref(it.source_url)}" target="_blank" rel="noopener">${esc(it.source_title)}</a> <span class="path">${path(it.source_url)}</span></div>
     <div class="lbl">Page the link would point to</div>
-    <div><a href="${esc(it.target_url)}" target="_blank">${esc(it.target_title)}</a> <span class="path">${path(it.target_url)}</span></div>
+    <div><a href="${safeHref(it.target_url)}" target="_blank" rel="noopener">${esc(it.target_title)}</a> <span class="path">${path(it.target_url)}</span></div>
     <div class="lbl">Phrase in the text that would carry the link (${esc(mtype)}${esc(psim)})</div>
     ${it.subquery ? `<div class="note" style="margin-top:6px">Sub-query: <b>${esc(it.subquery)}</b></div>` : ""}
     <div class="snip">${it.snippet || esc(it.anchor)}</div>
@@ -120,6 +123,8 @@ def snippet(text: str, anchor: str, width: int = 160) -> str:
 
 def make_handler(path, rows: list[dict], fields: list[str], items: list[dict], port: int, token: str):
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    lock = threading.Lock()
+    max_body = 1024 * 1024
 
     class Handler(BaseHTTPRequestHandler):
         def _check_host(self) -> bool:
@@ -132,17 +137,31 @@ def make_handler(path, rows: list[dict], fields: list[str], items: list[dict], p
         def do_GET(self):
             if not self._check_host():
                 return
-            body = (PAGE.replace("__TOKEN__", token)
-                    .replace("__ITEMS__", json.dumps(items, ensure_ascii=False).replace("</", "<\\/")).encode())
+            with lock:
+                snapshot = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
+            body = PAGE.replace("__TOKEN__", token).replace("__ITEMS__", snapshot).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
         def do_POST(self):
             if not self._check_host():
                 return
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.send_response(400)
+                self.end_headers()
+                return
+            if n < 0 or n > max_body:
+                self.close_connection = True
+                self.send_response(413 if n > max_body else 400)
+                self.end_headers()
+                return
             raw = self.rfile.read(n) if n > 0 else b""
             if not secrets.compare_digest(self.headers.get("X-Token", ""), token):
                 self.send_response(403)
@@ -157,8 +176,9 @@ def make_handler(path, rows: list[dict], fields: list[str], items: list[dict], p
                 self.send_response(400)
                 self.end_headers()
                 return
-            rows[idx]["ok"] = items[idx]["ok"] = ok
-            write_csv(path, rows, fields)
+            with lock:
+                rows[idx]["ok"] = items[idx]["ok"] = ok
+                write_csv(path, rows, fields)
             self.send_response(204)
             self.end_headers()
 
@@ -166,6 +186,10 @@ def make_handler(path, rows: list[dict], fields: list[str], items: list[dict], p
             pass
 
     return Handler
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
 
 
 def serve(domain: str, port: int = 8765) -> None:
@@ -178,8 +202,18 @@ def serve(domain: str, port: int = 8765) -> None:
     items = [{**r, "snippet": snippet(r.get("context") or texts.get(r["source_url"], ""), r.get("anchor", ""))}
              for r in rows]
     token = secrets.token_urlsafe(24)
+    try:
+        server = LocalHTTPServer(("127.0.0.1", port), make_handler(path, rows, fields, items, port, token))
+    except OSError as e:
+        sys.exit(f"! cannot listen on 127.0.0.1:{port} ({e.strerror}) - pick another port: "
+                 f"internal-linking label --domain {domain} --port {port + 1}")
     print(f"labelling {len(rows)} pairs: http://localhost:{port}  (Ctrl+C to stop)")
-    ThreadingHTTPServer(("127.0.0.1", port), make_handler(path, rows, fields, items, port, token)).serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 def add_parser(sub) -> None:
