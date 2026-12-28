@@ -24,7 +24,7 @@ from .anchors import NO_LINK_BLOCKS, AnchorFinder, content_words, detect_lang, t
 from .common import (Progress, append_jsonl, atomic_write_text, clean_title, data_dir, is_archive, norm_url, now, parallel, read_jsonl,
                      shown, site_suffixes, write_csv)
 from .config import load_config
-from .crawl import BOILERPLATE_SHARE, crawl, strip_boilerplate, strip_excerpts
+from .crawl import BOILERPLATE_SHARE, DEFAULT_MAX_DEPTH, crawl, strip_boilerplate, strip_excerpts
 from .jev import pairs
 from .jev.client import FatalApiError, JevError, cost_per_pair, jev_endpoint, jev_provider, jev_version
 from .report import write_report
@@ -373,8 +373,15 @@ def process(domain: str, args, cfg: dict) -> dict:
     ddir = data_dir(domain)
     started = time.monotonic()
     if not args.no_crawl:
-        crawl_kw = {k: v for k, v in (("max_pages", getattr(args, "max_pages", None)),
-                                      ("resume", getattr(args, "resume", False))) if v}
+        crawl_kw = {k: v for k, v in (
+            ("max_pages", getattr(args, "max_pages", None)),
+            ("resume", getattr(args, "resume", False)),
+            ("incremental", getattr(args, "incremental", False)),
+            ("follow_links", getattr(args, "follow_links", False)),
+        ) if v}
+        max_depth = getattr(args, "max_depth", DEFAULT_MAX_DEPTH)
+        if max_depth != DEFAULT_MAX_DEPTH:
+            crawl_kw["max_depth"] = max_depth
         crawl(domain, args.sitemap, args.delay, **crawl_kw)
     pages = read_jsonl(ddir / "pages.jsonl")
     if not pages or "blocks" not in pages[0]:
@@ -564,6 +571,12 @@ def add_parser(sub) -> None:
     p.add_argument("--delay", type=float, default=0.5, help="seconds between page downloads")
     p.add_argument("--max-pages", type=int, help="stop crawling after this many usable pages")
     p.add_argument("--resume", action="store_true", help="continue an interrupted crawl from pages.partial.jsonl")
+    p.add_argument("--incremental", action="store_true",
+                   help="reuse unchanged pages from pages.jsonl via sitemap lastmod and ETag / Last-Modified")
+    p.add_argument("--follow-links", action="store_true",
+                   help="crawl by following internal links from the homepage instead of using a sitemap")
+    p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH,
+                   help=f"maximum link depth when crawling by links (default {DEFAULT_MAX_DEPTH})")
     p.add_argument("--no-link-check", action="store_true",
                    help="do not check links in the content to pages outside the crawl (broken links)")
     p.add_argument("--workers", type=int, default=12, help="parallel decision calls (lower it on 429 errors)")
