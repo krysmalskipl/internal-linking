@@ -8,6 +8,7 @@ target_url (links.csv, the report's CSV export). Only the pages that should get 
 Results go to data/<domain>/verify.csv and the report's Verification tab. Every `run` that crawls
 again also checks the list it handed out last time, against the fresh pages, with no extra requests.
 """
+import os
 import re
 import sys
 import time
@@ -94,7 +95,32 @@ def default_links(ddir: Path) -> Path:
     raise RuntimeError(f"no links to check in {ddir} - run `internal-linking run` first or give --links")
 
 
-DOWNLOADS = Path.home() / "Downloads"
+def default_downloads() -> Path:
+    """User's Downloads folder: honours redirected folders on Windows via SHGetKnownFolderPath."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            # FOLDERID_Downloads = {374DE290-123F-4565-9164-39C4925E467B}
+            class _GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                            ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+            guid = _GUID(0x374DE290, 0x123F, 0x4565,
+                         (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+            ptr = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(ptr)) == 0 and ptr.value:
+                try:
+                    return Path(ptr.value)
+                finally:
+                    ctypes.windll.ole32.CoTaskMemFree(ptr)
+        except Exception:  # noqa: BLE001 - fall back to ~/Downloads
+            pass
+    return Path.home() / "Downloads"
+
+
+DOWNLOADS = default_downloads()
 
 
 def links_path(arg: str | None, domain: str, ddir: Path) -> Path:

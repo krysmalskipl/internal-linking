@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -300,8 +301,9 @@ class Job:
         self.lock = threading.Lock()
         self.status, self.code, self.started, self.ended, self.stopped = "running", None, now(), "", False
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        popen_kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
         self.proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                     encoding="utf-8", errors="replace", env=env)
+                                     encoding="utf-8", errors="replace", env=env, **popen_kw)
         threading.Thread(target=self.pump, daemon=True).start()
 
     def pump(self) -> None:
@@ -330,7 +332,20 @@ class Job:
             if self.status != "running":
                 return
             self.stopped = True
-        self.proc.terminate()
+        try:
+            sig = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+            self.proc.send_signal(sig)
+        except OSError:
+            self.proc.terminate()
+            return
+
+        def escalate() -> None:
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+
+        threading.Thread(target=escalate, daemon=True).start()
 
     def state(self, since: int = 0) -> dict:
         with self.lock:
