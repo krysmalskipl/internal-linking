@@ -30,7 +30,7 @@ PHRASE_WORDS = (2, 6)
 MAX_PHRASES = 8      # phrases offered to Jev per passage
 QUERY_TASK = "Given a search query, retrieve a passage of a web page that answers it"
 TOPIC_TASK = "Given the title of a web page, retrieve passages of other pages that discuss its topic"
-CACHE = "passages.jsonl"
+CACHE = "passages.db"
 
 
 def passages(pages: list[dict]) -> list[dict]:

@@ -85,11 +85,11 @@ Results land in `data/<domain>/` (change with `--data-dir`):
 - `links-for-agent.md` - the same links with instructions for a coding agent (see [Insert and verify](#insert-and-verify))
 - `run.json` - when the run was made and what it cost
 - `recommendations.csv` - every judged suggestion with its decision, reason and page similarity (`position` is where the phrase stands: block, first character, end)
-- `embeddings.jsonl` - one vector per page (cache)
+- `embeddings.db` - binary SQLite cache of page vectors (automatically migrates any older `embeddings.jsonl`)
 - `broken_links.csv` - links in the content to pages that no longer load, with the page each was meant for (also in the report and `links-for-agent.md`)
-- with `--fanout`: `fanout.csv` (every sub-query of every hub, who answers it and what became of the link) and `fanout_gaps.csv` (the questions nobody on the site answers); `fanout.jsonl` and `passages.jsonl` are caches
+- with `--fanout`: `fanout.csv` (every sub-query of every hub, who answers it and what became of the link) and `fanout_gaps.csv` (the questions nobody on the site answers); `fanout.jsonl` and `passages.db` are caches
 
-Decision answers (`jev_pairs.jsonl`) and page embeddings (`embeddings.jsonl`) are cached, so re-runs only pay for new or changed pairs and pages. Rough numbers: a 50-page site takes about a minute and about $0.01; downloading is the slow part on large sites (about 0.5 s per page), the phrase search takes seconds thanks to a word index. `--sources` / `--targets` (regexes on the URL path) and `--sources-file` / `--targets-file` (lists of URLs or paths) choose which pages get links and which pages links may point to - the whole site is still crawled, so e.g. blog posts can link to service pages. On a shop with thousands of products they also keep the number of decision calls - and the cost - under control; check it first with `--dry-run`.
+Decision answers (`jev_pairs.jsonl`) and page embeddings (`embeddings.db`) are cached, so re-runs only pay for new or changed pairs and pages. Rough numbers: a 50-page site takes about a minute and about $0.01; downloading is the slow part on large sites (about 0.5 s per page), the phrase search takes seconds thanks to a word index. `--sources` / `--targets` (regexes on the URL path) and `--sources-file` / `--targets-file` (lists of URLs or paths) choose which pages get links and which pages links may point to - the whole site is still crawled, so e.g. blog posts can link to service pages. On a shop with thousands of products they also keep the number of decision calls - and the cost - under control; check it first with `--dry-run`.
 
 ## Insert and verify
 
